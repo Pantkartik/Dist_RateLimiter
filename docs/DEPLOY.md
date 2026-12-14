@@ -45,20 +45,35 @@ cd infra                         # contains cdk.json, which tells the CDK how to
 npx aws-cdk@2 bootstrap -c allowedCidr=<your-ip>/32          # once per account/region
 npx aws-cdk@2 deploy -c allowedCidr=<your-ip>/32 -c budgetUsd=10 -c budgetEmail=<you@example.com>
 
-# 4. Push the image to the ECR repository from the stack output, then the instance pulls it on boot
-aws ecr get-login-password | docker login --username AWS --password-stdin <EcrRepository output host>
-docker tag distlimiter <EcrRepository output>:latest && docker push <EcrRepository output>:latest
-# the user data runs once at first boot; if the image was pushed after it, restart the instance (or run the user data via SSM)
+# 4. Push the image. Braces matter in zsh: "$REPO:latest" is read as "$REPO:l" + "atest".
+export AWS_DEFAULT_REGION=<region>
+REPO=$(aws cloudformation describe-stacks --stack-name DistLimiter --query "Stacks[0].Outputs[?OutputKey=='EcrRepository'].OutputValue" --output text)
+REDIS=$(aws cloudformation describe-stacks --stack-name DistLimiter --query "Stacks[0].Outputs[?OutputKey=='RedisEndpoint'].OutputValue" --output text)
+aws ecr get-login-password | docker login --username AWS --password-stdin "${REPO%%/*}"
+docker tag distlimiter "${REPO}:latest" && docker push "${REPO}:latest"
 
-# 5. Try it
-curl -i http://<LoadBalancerDns output>/hello -H 'X-API-Key: demo'
+# 5. Start the container on the host through SSM. EC2 user data runs only at first boot, which was before the image
+#    existed, so a reboot does NOT start it.
+IID=$(aws ec2 describe-instances --filters Name=tag:project,Values=distlimiter Name=instance-state-name,Values=running --query "Reservations[0].Instances[0].InstanceId" --output text)
+aws ssm send-command --instance-ids "$IID" --document-name AWS-RunShellScript --query "Command.CommandId" --output text --parameters "commands=[\"aws ecr get-login-password --region <region> | docker login --username AWS --password-stdin ${REPO%%/*}\",\"docker rm -f distlimiter || true\",\"docker run -d --restart unless-stopped --name distlimiter -p 8080:8080 -e DISTLIMITER_STORE_HOST=${REDIS} -e DISTLIMITER_LIMIT=100 -e DISTLIMITER_WINDOW=1s -e DISTLIMITER_FAIL_POLICY=FAIL_OPEN -e DISTLIMITER_STORE_TIMEOUT=200ms -e DISTLIMITER_SLOW_CALL=100ms ${REPO}:latest\"]"
+aws ssm get-command-invocation --command-id <id printed above> --instance-id "$IID" --query "[Status,StandardErrorContent]" --output text   # want: Success
 
-# 6. Remove everything. Do this when you are done: the ALB and two nodes bill by the hour.
+# 6. Try it. /health is excluded from limiting; any other path is limited per X-API-Key.
+LB=$(aws cloudformation describe-stacks --stack-name DistLimiter --query "Stacks[0].Outputs[?OutputKey=='LoadBalancerDns'].OutputValue" --output text)
+curl -i "http://${LB}/health"
+seq 1 1000 | xargs -P 50 -I{} curl -s -o /dev/null -w "%{http_code}\n" -H 'X-API-Key: demo' "http://${LB}/hello" | sort | uniq -c
+
+# 7. Remove everything. Do this when you are done: the ALB, the host and the Redis node bill by the hour.
 npx aws-cdk@2 destroy -c allowedCidr=<your-ip>/32
 ```
 
-Order matters in step 4: the container only starts once the image exists. If the stack came up before the push, reboot the
-instance.
+Check that nothing is left (each should show nothing or a not-found error): `aws cloudformation describe-stacks --stack-name DistLimiter`,
+`aws elbv2 describe-load-balancers`, `aws elasticache describe-cache-clusters`, `aws ecr describe-repositories` and
+`aws ec2 describe-instances --filters Name=instance-state-name,Values=running`. The one-time bootstrap stack `CDKToolkit` stays
+(a small S3 bucket); delete it in CloudFormation if you will not use the CDK again.
+
+The measured results of the one real run so far are in `docs/BENCHMARKS.md`; it was a functional check from a laptop, not a
+latency benchmark.
 
 ## Cost per million decisions (M15)
 
