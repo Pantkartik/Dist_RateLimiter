@@ -8,6 +8,10 @@ import dev.distlimiter.core.RateLimiter;
 import dev.distlimiter.core.TokenSource;
 import dev.distlimiter.core.l1.L1CachedRateLimiter;
 import dev.distlimiter.core.l1.L1Config;
+import dev.distlimiter.core.algo.FixedWindowLimiter;
+import dev.distlimiter.core.algo.LeakyBucketLimiter;
+import dev.distlimiter.core.algo.SlidingWindowCounterLimiter;
+import dev.distlimiter.core.algo.SlidingWindowLogLimiter;
 import dev.distlimiter.core.algo.TokenBucketLimiter;
 import dev.distlimiter.core.resilience.FailPolicy;
 import dev.distlimiter.core.resilience.ResilienceConfig;
@@ -108,6 +112,10 @@ public final class BenchMain {
         Files.createDirectories(out);
         String label = a.getOrDefault("label", scenario); // names the result files and the scenario field
         return switch (scenario) {
+            case "S1" -> boundaryBurst(label);
+            case "S11" -> hotReload(label);
+            case "M2" -> falseRejects(label);
+            case "M14" -> memoryPerKey(label);
             case "S2" -> closedLoopSingleKey(label, algos(LUA + "," + L1_LUA));
             case "S3" -> closedLoopSingleKey(label, algos(NON_ATOMIC + "," + LUA));
             case "S4" -> steady(label, algos(LUA + "," + NAIVE_FIXED + "," + NON_ATOMIC));
@@ -425,6 +433,216 @@ public final class BenchMain {
         // During a latency fault most requests must be answered without waiting on the store (breaker open).
         boolean fast = kill || (double) m.get("M4_p50_ms_fault") < 5.0;
         return policyHolds && recovered && opened && fast;
+    }
+
+    // ---- S1 ----
+
+    private boolean boundaryBurst(String scenario) throws Exception {
+        long limit = Long.parseLong(a.getOrDefault("limit", "100"));
+        long windowNanos = 1_000_000_000L;
+        int windows = Integer.parseInt(a.getOrDefault("windows", "20"));
+        long smallBurst = Math.max(1, limit / 10);
+        // name -> (factory, maximum M3 to pass, minimum M3 to pass). The fixed window is the baseline: the bug must show.
+        record Variant(String name, java.util.function.Function<Clock, RateLimiter> factory, double max, double min) {}
+        RateLimitConfig full = new RateLimitConfig(limit, Duration.ofNanos(windowNanos), limit);
+        RateLimitConfig small = new RateLimitConfig(limit, Duration.ofNanos(windowNanos), smallBurst);
+        List<Variant> variants = List.of(
+                new Variant("fixed_window", c -> new FixedWindowLimiter(full, c), 2.05, 1.8),
+                new Variant("sliding_log", c -> new SlidingWindowLogLimiter(full, c), 1.1, 0),
+                // An approximation (it assumes the previous window was spread evenly), so it can exceed the limit across a
+                // boundary. Reported with the empirically observed bound of these schedules, not a proven one.
+                new Variant("sliding_counter", c -> new SlidingWindowCounterLimiter(full, c), 1.55, 0),
+                new Variant("token_bucket_burst_eq_limit", c -> new TokenBucketLimiter(full, c), 2.05, 0), // informational
+                new Variant("token_bucket_burst_tenth", c -> new TokenBucketLimiter(small, c), 1.1, 0),
+                new Variant("leaky_bucket_burst_eq_limit", c -> new LeakyBucketLimiter(full, c), 2.05, 0), // informational
+                new Variant("leaky_bucket_burst_tenth", c -> new LeakyBucketLimiter(small, c), 1.1, 0));
+        boolean allPass = true;
+        for (Variant v : variants) {
+            var r = BoundaryBurstScenario.run(v.factory(), limit, windowNanos, windows);
+            boolean pass = r.ratio() <= v.max() && r.ratio() >= v.min();
+            allPass &= pass;
+            Map<String, Object> config = new LinkedHashMap<>();
+            config.put("algorithm", v.name());
+            config.put("limit", limit);
+            config.put("window_s", 1.0);
+            config.put("burst", v.name().endsWith("_tenth") ? smallBurst : limit);
+            config.put("windows", windows);
+            config.put("loop", "deterministic");
+            config.put("max_ratio_to_pass", v.max());
+            config.put("min_ratio_to_pass", v.min());
+            write(scenario, v.name(), 1, config, r.metrics(), pass, null);
+            System.out.printf("%s %-30s M3=%.3f (boundary %.3f, refill %.3f, saturated %.3f)  %s%n", scenario, v.name(), r.ratio(),
+                    r.boundaryRatio(), r.refillRatio(), r.saturatedRatio(), pass ? "PASS" : "FAIL");
+        }
+        return allPass;
+    }
+
+    // ---- M2 ----
+
+    /**
+     * M2: requests rejected although the rule says they should be allowed. One client paces requests on a single
+     * connection at 90% of the limit, so nothing races and nothing queues: every request is expected to be allowed, and
+     * every rejection is a false reject. Two keys are used in turn so the check is not tied to one bucket.
+     */
+    private boolean falseRejects(String scenario) throws Exception {
+        int runs = Integer.parseInt(a.getOrDefault("runs", "5"));
+        long limit = Long.parseLong(a.getOrDefault("limit", "100"));
+        long burst = Long.parseLong(a.getOrDefault("burst", "10"));
+        double seconds = Double.parseDouble(a.getOrDefault("duration", "20"));
+        double fraction = Double.parseDouble(a.getOrDefault("load-fraction", "0.9"));
+        boolean allPass = true;
+        for (int run = 1; run <= runs; run++) {
+            RateLimitConfig cfg = new RateLimitConfig(limit, Duration.ofSeconds(1), burst);
+            var lua = new RedisTokenBucketLimiter(pool, cfg, "m2:" + UUID.randomUUID() + ":");
+            lua.tryAcquire("warm");
+            long gap = (long) (1e9 / (limit * fraction * 2)); // two keys share the rate, each gets fraction * limit
+            long deadline = System.nanoTime() + (long) (seconds * 1e9);
+            long next = System.nanoTime();
+            long total = 0, rejected = 0;
+            for (long i = 0; System.nanoTime() < deadline; i++) {
+                next += gap;
+                long wait;
+                while ((wait = next - System.nanoTime()) > 0) java.util.concurrent.locks.LockSupport.parkNanos(wait);
+                total++;
+                if (!lua.tryAcquire(i % 2 == 0 ? "a" : "b").allowed()) rejected++;
+            }
+            double rate = total == 0 ? 0 : (double) rejected / total;
+            boolean pass = rate <= 0.005; // PRD M2 target
+            allPass &= pass;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("M2_false_reject_rate", rate);
+            m.put("requests", total);
+            m.put("false_rejects", rejected);
+            Map<String, Object> config = baseConfig(LUA, limit, burst);
+            config.put("loop", "paced_single_client");
+            config.put("load_fraction", fraction);
+            config.put("duration_s", seconds);
+            write(scenario, LUA, run, config, m, pass, null);
+            System.out.printf("%s %s run %d/%d  requests=%d false rejects=%d (%.4f%%)  %s%n", scenario, LUA, run, runs, total,
+                    rejected, rate * 100, pass ? "PASS" : "FAIL");
+        }
+        return allPass;
+    }
+
+    // ---- M14 ----
+
+    /** M14: bytes of Redis memory per bucket key, by MEMORY USAGE and by the change in used_memory. */
+    private boolean memoryPerKey(String scenario) throws Exception {
+        int runs = Integer.parseInt(a.getOrDefault("runs", "5"));
+        int keys = Integer.parseInt(a.getOrDefault("keys", "100000"));
+        double budget = Double.parseDouble(a.getOrDefault("budget-bytes", "100"));
+        boolean allPass = true;
+        for (String algo : List.of(LUA, NAIVE_FIXED)) {
+            for (int run = 1; run <= runs; run++) {
+                RateLimitConfig cfg = new RateLimitConfig(1000, Duration.ofSeconds(1), 1000);
+                String prefix = "m:"; // short on purpose: MEMORY USAGE counts the key name, and real keys are short too
+                RateLimiter limiter = algo.equals(LUA) ? new RedisTokenBucketLimiter(pool, cfg, prefix)
+                        : new NaiveFixedWindowLimiter(pool, cfg, prefix);
+                limiter.tryAcquire("warm");
+                try (Jedis j = pool.getResource()) {
+                    long before = usedMemory(j);
+                    for (int i = 0; i < keys; i++) limiter.tryAcquire("u" + i);
+                    long after = usedMemory(j);
+                    long sum = 0;
+                    int sampled = 0;
+                    String cursor = redis.clients.jedis.params.ScanParams.SCAN_POINTER_START;
+                    var sp = new redis.clients.jedis.params.ScanParams().match(prefix + "*").count(1000);
+                    do {
+                        var res = j.scan(cursor, sp);
+                        for (String k : res.getResult()) {
+                            Long bytes = j.memoryUsage(k);
+                            if (bytes != null && sampled < 2000) {
+                                sum += bytes;
+                                sampled++;
+                            }
+                        }
+                        cursor = res.getCursor();
+                    } while (!"0".equals(cursor) && sampled < 2000);
+                    if (sampled == 0) throw new IllegalStateException("no keys found under " + prefix);
+                    double perKeyUsage = (double) sum / sampled;
+                    double perKeyDelta = (double) (after - before) / keys;
+                    boolean pass = algo.equals(LUA) ? perKeyUsage <= budget : true; // the baseline is for comparison only
+                    allPass &= pass;
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("M14_bytes_per_key_memory_usage", perKeyUsage);
+                    m.put("M14_bytes_per_key_used_memory_delta", perKeyDelta);
+                    Map<String, Object> config = baseConfig(algo, 1000, 1000);
+                    config.put("loop", "none");
+                    config.put("keys", keys);
+                    config.put("key_name_bytes_avg", (prefix + "u" + (keys / 2)).length());
+                    config.put("budget_bytes", budget);
+                    write(scenario, algo, run, config, m, pass, null);
+                    System.out.printf("%s %-24s run %d/%d  MEMORY USAGE %.1f B/key, used_memory delta %.1f B/key  %s%n",
+                            scenario, algo, run, runs, perKeyUsage, perKeyDelta, pass ? "PASS" : "FAIL");
+                    String c2 = redis.clients.jedis.params.ScanParams.SCAN_POINTER_START;
+                    do {
+                        var res = j.scan(c2, new redis.clients.jedis.params.ScanParams().match(prefix + "*").count(5000));
+                        if (!res.getResult().isEmpty()) j.del(res.getResult().toArray(new String[0]));
+                        c2 = res.getCursor();
+                    } while (!"0".equals(c2));
+                }
+            }
+        }
+        return allPass;
+    }
+
+    private static long usedMemory(Jedis j) {
+        for (String line : j.info("memory").split("\\r?\\n")) {
+            if (line.startsWith("used_memory:")) return Long.parseLong(line.substring("used_memory:".length()).trim());
+        }
+        throw new IllegalStateException("used_memory not reported");
+    }
+
+    // ---- S11 ----
+
+    /**
+     * S11: the rule is changed under load. The fault script raises the limit with {@code reconfigure}; nothing is
+     * restarted. Pass: no request fails in any phase (zero dropped), and the share of requests allowed moves from the old
+     * rule's value to the new rule's.
+     */
+    private boolean hotReload(String scenario) throws Exception {
+        int runs = Integer.parseInt(a.getOrDefault("runs", "5"));
+        double rate = Double.parseDouble(a.getOrDefault("rate", "5000"));
+        int keys = Integer.parseInt(a.getOrDefault("keys", "1000"));
+        long oldLimit = Long.parseLong(a.getOrDefault("limit", "2"));
+        long newLimit = Long.parseLong(a.getOrDefault("new-limit", "4"));
+        double perKeyRate = rate / keys;
+        boolean allPass = true;
+        for (int run = 1; run <= runs; run++) {
+            RateLimitConfig oldCfg = new RateLimitConfig(oldLimit, Duration.ofSeconds(1), oldLimit);
+            RateLimitConfig newCfg = new RateLimitConfig(newLimit, Duration.ofSeconds(1), newLimit);
+            var lua = new RedisTokenBucketLimiter(pool, oldCfg, "s11:" + UUID.randomUUID() + ":");
+            lua.tryAcquire("warm");
+            ChaosRunner.Fault reload = new ChaosRunner.Fault() {
+                public void inject() { lua.reconfigure(newCfg); }
+
+                public void remove() { /* the new rule stays */ }
+            };
+            // The shadow limiter keeps the old rule, so misdecision counts here are the rule change itself, not errors.
+            Map<String, Object> m = ChaosRunner.run(lua, new dev.distlimiter.core.algo.TokenBucketLimiter(oldCfg, Clock.system()),
+                    reload, () -> "CLOSED", new ChaosRunner.Config(rate, keys, 100 + run, 3, 6, 6, 4, 250));
+            double before = (double) m.get("allowed_rate_baseline");
+            double after = (double) m.get("allowed_rate_fault");
+            double expectedBefore = Math.min(1.0, oldLimit / perKeyRate);
+            double expectedAfter = Math.min(1.0, newLimit / perKeyRate);
+            boolean zeroDropped = (double) m.get("error_rate_baseline") == 0 && (double) m.get("M11_availability_fault") == 1.0
+                    && (double) m.get("error_rate_recovery") == 0;
+            boolean followed = Math.abs(before - expectedBefore) < 0.1 && Math.abs(after - expectedAfter) < 0.1;
+            boolean pass = zeroDropped && followed;
+            allPass &= pass;
+            m.put("expected_allowed_rate_before", expectedBefore);
+            m.put("expected_allowed_rate_after", expectedAfter);
+            Map<String, Object> config = baseConfig(LUA, oldLimit, oldLimit);
+            config.put("new_limit", newLimit);
+            config.put("loop", "open");
+            config.put("rate", rate);
+            config.put("keys", keys);
+            write(scenario, LUA, run, config, m, pass, null);
+            System.out.printf("%s run %d/%d  allowed before=%.3f (expected %.3f) after=%.3f (expected %.3f)  errors base/fault/recovery=%.4f/%.4f/%.4f  %s%n",
+                    scenario, run, runs, before, expectedBefore, after, expectedAfter, (double) m.get("error_rate_baseline"),
+                    1.0 - (double) m.get("M11_availability_fault"), (double) m.get("error_rate_recovery"), pass ? "PASS" : "FAIL");
+        }
+        return allPass;
     }
 
     // ---- S8 ----

@@ -40,6 +40,10 @@ bench-all:
 	$(MAKE) bench SCENARIO=S8
 	$(MAKE) bench SCENARIO=S9
 	$(MAKE) bench SCENARIO=S10
+	$(MAKE) bench SCENARIO=S11
+	$(MAKE) bench SCENARIO=M2
+	$(MAKE) bench SCENARIO=M14
+	$(MAKE) bench SCENARIO=S1 RUNS=1
 
 report:
 	python3 bench/analyze/aggregate.py --results $(RESULTS) --out docs/BENCHMARKS.md
@@ -59,6 +63,8 @@ gate-run:
 	$(MAKE) bench SCENARIO=S4 RUNS=3 DURATION=10 BENCH_ARGS='--warmup 3' RESULTS=$(GATE_RESULTS)
 	$(MAKE) bench SCENARIO=S6 RUNS=3 DURATION=10 BENCH_ARGS='--warmup 3' RESULTS=$(GATE_RESULTS)
 	$(MAKE) bench SCENARIO=S8 RUNS=3 RESULTS=$(GATE_RESULTS)
+	$(MAKE) bench SCENARIO=S1 RUNS=1 RESULTS=$(GATE_RESULTS)
+	$(MAKE) bench SCENARIO=M14 RUNS=3 BENCH_ARGS='--keys 20000' RESULTS=$(GATE_RESULTS)
 
 gate:
 	python3 bench/analyze/gate.py --results $(GATE_RESULTS) --baseline bench/baseline.json

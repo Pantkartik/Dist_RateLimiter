@@ -186,6 +186,7 @@ final class ChaosRunner {
         m.put("error_rate_baseline", rate(base.errors.get(), base.total.get()));
         m.put("misdecision_rate_baseline", rate(base.overAdmit.get() + base.falseReject.get(), base.total.get()));
 
+        m.put("allowed_rate_baseline", rate(base.allowed.get(), base.total.get()));
         m.put("requests_fault", f.total.get());
         m.put("M11_availability_fault", f.total.get() == 0 ? 0.0 : 1.0 - rate(f.errors.get(), f.total.get()));
         m.put("allowed_rate_fault", rate(f.allowed.get(), f.total.get()));

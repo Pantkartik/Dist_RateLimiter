@@ -18,7 +18,8 @@ from a command. See `docs/ALGORITHMS.md` for the algorithms and complexity.
 - Milestone 8: charts from the raw results (`make plots`) and a benchmark regression gate in CI (`make gate-run`,
   `make gate`; see "Regression gate" below).
 - Milestone 9: Spring Boot filter and FastAPI middleware with a Prometheus metrics endpoint (`docs/SERVICE.md`).
-- Not started: AWS deployment, Redis Cluster comparison.
+- Milestone 10: S1 boundary burst (M3), M2 false rejects, M14 memory per key, S11 rule hot-reload via `reconfigure`.
+- Not started: AWS deployment, Redis Cluster comparison, S7 scale-out and S12 clock skew measurements (see docs/ALGORITHMS.md).
 
 ## Build, test, benchmark
 

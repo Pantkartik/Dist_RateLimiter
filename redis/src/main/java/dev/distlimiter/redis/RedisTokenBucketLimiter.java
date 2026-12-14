@@ -24,9 +24,9 @@ public final class RedisTokenBucketLimiter implements RateLimiter, TokenSource, 
     private static final String SCRIPT = loadScript();
 
     private final JedisPool pool;
-    private final RateLimitConfig config;
+    private volatile RateLimitConfig config;
     private final String keyPrefix;
-    private final List<String> staticArgs;
+    private volatile List<String> staticArgs;
     private final AtomicLong calls = new AtomicLong();
     private volatile String sha;
 
@@ -34,10 +34,28 @@ public final class RedisTokenBucketLimiter implements RateLimiter, TokenSource, 
         this.pool = Objects.requireNonNull(pool, "pool");
         this.config = Objects.requireNonNull(config, "config");
         this.keyPrefix = Objects.requireNonNull(keyPrefix, "keyPrefix");
-        this.staticArgs = List.of(
+        this.staticArgs = argsOf(config);
+    }
+
+    private static List<String> argsOf(RateLimitConfig config) {
+        return List.of(
                 Long.toString(config.limit()),
                 Long.toString(config.window().toNanos() / 1000L),
                 Long.toString(config.burst()));
+    }
+
+    /**
+     * Changes the limit and burst for subsequent calls, without dropping or restarting anything. Buckets already in
+     * Redis keep their tokens: a lower burst trims a fuller bucket on its next use, a higher one lets it refill further.
+     * The window must stay the same, because stored tokens are scaled by it.
+     */
+    public void reconfigure(RateLimitConfig next) {
+        Objects.requireNonNull(next, "next");
+        if (!next.window().equals(config.window())) {
+            throw new IllegalArgumentException("the window cannot change while buckets exist: stored tokens are scaled by it");
+        }
+        this.staticArgs = argsOf(next);
+        this.config = next;
     }
 
     @Override
@@ -53,7 +71,8 @@ public final class RedisTokenBucketLimiter implements RateLimiter, TokenSource, 
         if (minPermits <= 0) throw new IllegalArgumentException("permits must be > 0");
         if (maxPermits < minPermits) throw new IllegalArgumentException("maxPermits must be >= minPermits");
         List<String> keys = List.of(keyPrefix + key);
-        List<String> args = List.of(staticArgs.get(0), staticArgs.get(1), staticArgs.get(2),
+        List<String> fixed = staticArgs; // one consistent snapshot even if reconfigure() runs concurrently
+        List<String> args = List.of(fixed.get(0), fixed.get(1), fixed.get(2),
                 Integer.toString(minPermits), Integer.toString(maxPermits));
         try (Jedis jedis = pool.getResource()) {
             calls.incrementAndGet();

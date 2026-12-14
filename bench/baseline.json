@@ -1,5 +1,65 @@
 {
   "groups": {
+    "M14/lua_token_bucket": {
+      "metrics": {
+        "M14_bytes_per_key_memory_usage": 88.0
+      },
+      "runs": 5
+    },
+    "M14/naive_incr_fixed_window": {
+      "metrics": {
+        "M14_bytes_per_key_memory_usage": 56.0
+      },
+      "runs": 5
+    },
+    "M2/lua_token_bucket": {
+      "metrics": {
+        "M2_false_reject_rate": 0.0
+      },
+      "runs": 5
+    },
+    "S1/fixed_window": {
+      "metrics": {
+        "M3_burst_ratio": 2.0
+      },
+      "runs": 1
+    },
+    "S1/leaky_bucket_burst_eq_limit": {
+      "metrics": {
+        "M3_burst_ratio": 1.99
+      },
+      "runs": 1
+    },
+    "S1/leaky_bucket_burst_tenth": {
+      "metrics": {
+        "M3_burst_ratio": 1.09
+      },
+      "runs": 1
+    },
+    "S1/sliding_counter": {
+      "metrics": {
+        "M3_burst_ratio": 1.49
+      },
+      "runs": 1
+    },
+    "S1/sliding_log": {
+      "metrics": {
+        "M3_burst_ratio": 1.0
+      },
+      "runs": 1
+    },
+    "S1/token_bucket_burst_eq_limit": {
+      "metrics": {
+        "M3_burst_ratio": 1.99
+      },
+      "runs": 1
+    },
+    "S1/token_bucket_burst_tenth": {
+      "metrics": {
+        "M3_burst_ratio": 1.09
+      },
+      "runs": 1
+    },
     "S10/raw_lua": {
       "metrics": {
         "M11_availability_fault": 0.5501499999999999,
@@ -29,6 +89,14 @@
         "M11_availability_fault": 1.0,
         "M12_mttr_ms": 2249,
         "allowed_rate_fault": 0.4127
+      },
+      "runs": 5
+    },
+    "S11/lua_token_bucket": {
+      "metrics": {
+        "M11_availability_fault": 1.0,
+        "M12_mttr_ms": 249,
+        "allowed_rate_fault": 0.7459666666666667
       },
       "runs": 5
     },
