@@ -553,6 +553,24 @@ Step profile (a run stops at the first step that breaks the SLO):
 | http_filter_redis_limiter | 0.310 | 1.367 [0.911, 1.863] | 3.789 | +0.00% | 5/5 |
 | http_no_filter | 0.246 | 1.889 [1.283, 2.527] | 4.707 | +0.00% | 5/5 |
 
+## AWS functional check (one run, not a benchmark)
+
+The stack in `infra/` was deployed once to ap-south-1 (one `t3.micro` host behind an Application Load Balancer, one
+`cache.t3.micro` Redis node, limit 100 per second per key, `FAIL_OPEN`) and destroyed after the test. The deploy itself took
+249 s. Requests came from a laptop over the public internet.
+
+| Check | Result |
+|---|---|
+| `GET /health` through the load balancer | 200 `ok` |
+| 120 sequential requests, one key, to a path the app has no route for | 120 x 404 (the limiter let them through; 404 is the app's answer) |
+| 1,000 requests, 50 concurrent, one key | 951 x 404 (allowed), 49 x 429 (limited) |
+
+What this shows: the container, the load balancer, the Redis connection and the filter work together on AWS, and the limiter
+rejected requests under a burst. What it does not show: latency (the path from a laptop is dominated by the internet and the load
+balancer), throughput, or whether the 49 rejections is the number the limit predicts, because the arrival rate of that burst was
+not measured. It is a single run on a single host, so it says nothing about scale-out. The cost per million decisions (M15) is
+still not computed: it needs a sustained, measured throughput on the deployed stack and prices filled into `infra/prices.json`.
+
 ## Limitations
 
 - \* Closed-loop latency (S2/S3 only) suffers coordinated omission and is for information only. S4 and S5 are open loop: latency is measured from each request's intended send time.
