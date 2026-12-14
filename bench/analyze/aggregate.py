@@ -36,9 +36,25 @@ METRICS = [
     ("hot_key_hit_ratio", "M7 L1 hit ratio (hot key only)", "ratio"),
     ("l1_permits_expired", "L1 permits lost to expiry", "int"),
     ("closed_loop_latency_p99_ms", "closed-loop p99 (ms)*", "num"),
+    ("M11_availability_fault", "M11 availability during fault", "ratio3"),
+    ("allowed_rate_fault", "share of requests allowed during fault", "ratio"),
+    ("M13_over_admissions_fault", "M13 over-admissions during fault", "int"),
+    ("M13_false_rejects_fault", "M13 false rejects during fault", "int"),
+    ("misdecision_rate_baseline", "misdecision rate before fault (noise floor)", "pct3"),
+    ("M4_p50_ms_fault", "M4 p50 during fault (ms)", "num"),
+    ("M4_p99_ms_fault", "M4 p99 during fault (ms)", "num"),
+    ("M4_p999_ms_fault", "M4 p99.9 during fault (ms)", "num"),
+    ("M4_p99_ms_baseline", "M4 p99 before fault (ms)", "num"),
+    ("M4_p99_ms_recovery", "M4 p99 after fault removed (ms)", "num"),
+    ("breaker_open_after_ms", "breaker opened after (ms)", "num"),
+    ("M12_mttr_ms", "M12 time to recover (ms)", "int"),
     ("admitted", "admitted", "int"),
     ("ideal_admitted", "ideal admitted", "int"),
 ]
+
+
+# -1 means "did not happen" for these (breaker never opened / store never recovered): excluded from the median.
+NEGATIVE_MEANS_MISSING = {"breaker_open_after_ms", "M12_mttr_ms"}
 
 
 def bootstrap_ci(values, rng, resamples=BOOTSTRAP_RESAMPLES, alpha=0.05):
@@ -59,6 +75,10 @@ def fmt(value, kind):
         return f"{value * 100:.2f}%"
     if kind == "ratio":
         return f"{value * 100:.1f}%"
+    if kind == "ratio3":
+        return f"{value * 100:.3f}%"
+    if kind == "pct3":
+        return f"{value * 100:.3f}%"
     if kind == "int":
         return f"{value:,.0f}"
     return f"{value:.3f}"
@@ -108,6 +128,9 @@ def summarise(results):
                "env": runs[0]["env"], "git_sha": sorted({r["git_sha"] for r in runs}), "metrics": {}}
         for mid, _label, _kind in METRICS:
             vals = [r["metrics"][mid] for r in runs if mid in r["metrics"]]
+            if mid in NEGATIVE_MEANS_MISSING:
+                row.setdefault("did_not_happen", {})[mid] = sum(1 for v in vals if v < 0)
+                vals = [v for v in vals if v >= 0]
             if vals:
                 lo, hi = bootstrap_ci(vals, rng)
                 row["metrics"][mid] = (statistics.median(vals), lo, hi)
@@ -202,6 +225,33 @@ def render(summary):
                 lines.append(f"| {algo} | {m['M6_redis_calls_per_req'][0]:.3f} | {allh} | {hot} | "
                              f"{m['M4_p50_ms'][0]:.3f} | {m['M4_p99_ms'][0]:.3f} |")
             lines.append("")
+    for scenario in sorted({sc for (sc, _a) in summary if sc.startswith(("S9", "S10"))}):
+        rows = {algo: row for (sc, algo), row in summary.items() if sc == scenario}
+        cfg = next((r["config"] for r in rows.values() if "breaker_threshold" in r["config"]), next(iter(rows.values()))["config"])
+        lines += [f"## {scenario} summary: {cfg.get('fault', 'fault')} under {cfg.get('rate', 0):,.0f} req/s", "",
+                  f"- {cfg.get('baseline_s')} s baseline, {cfg.get('fault_s')} s fault, {cfg.get('recovery_s')} s recovery; "
+                  f"rule {cfg.get('limit')}/s burst {cfg.get('burst')} per key over {cfg.get('keys')} keys; "
+                  f"breaker threshold {cfg.get('breaker_threshold', 'n/a')}, open {cfg.get('breaker_open_s', 'n/a')} s",
+                  "- availability = share of requests that got an answer (an allow or a deny) instead of an exception; "
+                  "over-admissions and false rejects are measured against an in-process shadow limiter with the same rule "
+                  "(M13); 'noise floor' is the same mismatch rate before the fault",
+                  "- medians over runs; time columns exclude runs where the event never happened, shown as 'n did not'", "",
+                  "| Implementation | Availability | Allowed | Over-admissions | False rejects | p50 (ms) | p99 (ms) | "
+                  "Breaker opened after (ms) | Time to recover (ms) | Noise floor | Runs passing |",
+                  "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+        for algo, row in rows.items():
+            m, nh = row["metrics"], row.get("did_not_happen", {})
+            def med(mid, kind="num"):
+                if mid not in m:
+                    return f"never ({nh.get(mid, 0)} of {row['runs']})" if nh.get(mid) else "n/a"
+                txt = fmt(m[mid][0], kind)
+                return txt + (f" ({nh[mid]} did not)" if nh.get(mid) else "")
+            passing = sum(1 for r in row["raw_pass"] if r)
+            lines.append(f"| {algo} | {med('M11_availability_fault', 'ratio3')} | {med('allowed_rate_fault', 'ratio')} | "
+                         f"{med('M13_over_admissions_fault', 'int')} | {med('M13_false_rejects_fault', 'int')} | "
+                         f"{med('M4_p50_ms_fault')} | {med('M4_p99_ms_fault')} | {med('breaker_open_after_ms', 'int')} | "
+                         f"{med('M12_mttr_ms', 'int')} | {med('misdecision_rate_baseline', 'pct3')} | {passing}/{row['runs']} |")
+        lines.append("")
     lines += ["## Limitations", "",
               "- \\* Closed-loop latency (S2/S3 only) suffers coordinated omission and is for information only. "
               "S4 and S5 are open loop: latency is measured from each request's intended send time.",
@@ -226,7 +276,29 @@ def render(summary):
               "fresh bucket on their new shard, so the limit is briefly relaxed for those keys (about 1/N of them). That "
               "cost is reasoned about in docs/ALGORITHMS.md and checked functionally in the sharding integration test, "
               "not measured under load.",
-              "- M2 (false rejects), M3, S9, S10, and M11 to M15 are not measured yet.", ""]
+              "- S9/S10 use a local redis-server process that the harness SIGKILLs and restarts (S9) and an in-repo TCP "
+              "proxy that delays Redis replies (S10), because Docker, Testcontainers and Toxiproxy are not available in the "
+              "build environment. The proxy adds latency in the reply direction only and does not model packet loss or "
+              "partial failures. A restarted Redis starts empty (no persistence), so per-key buckets are full again.",
+              "- Time to recover (M12) is dominated by the circuit breaker's open duration (5 s in these runs, not the PRD's "
+              "30 s default): the breaker only sends its probe when that time has elapsed, so recovery is between 0 and one "
+              "open period after the fault is removed. With an 8 s fault and a 5 s period the last failed probe lands about "
+              "5 s into the fault and the next at about 10 s, which is why every protected variant shows about 2 s; a "
+              "different fault length would give a different number. The figure says nothing about how fast Redis itself restarts. "
+              "Recovery means two consecutive 250 ms buckets with error rate <= 0.1%, p99 below max(2x baseline p99, "
+              "baseline p99 + 1 ms), and a closed breaker.",
+              "- For S9 the connection pool validates connections on borrow; without that, every probe after a crash "
+              "spends one dead pooled connection and fails, which stretches recovery by one open period per stale "
+              "connection. That is a pool setting rather than something the limiter can fix.",
+              "- S10: slow calls are only counted when they complete, so the breaker opens roughly one injected latency "
+              "after the fault starts. Requests dispatched meanwhile wait on the slow store, which is what the p99 and p99.9 "
+              "columns show; the p50 shows what the rest of the fault window looks like. During that window the limiter "
+              "still returns the store's real answer, so the allowed share under fail-open/fail-closed is a few percent "
+              "away from 100%/0%.",
+              "- The chaos rule (2 requests/s per key) is tight on purpose so that fail-open over-admission is visible; "
+              "it makes the allowed share and misdecision counts specific to this rule, not general. The load generator "
+              "uses platform threads in these scenarios, as Jedis pins virtual threads during socket I/O.",
+              "- M2 (false rejects under normal load), M3, and M14 to M15 are not measured yet.", ""]
     return "\n".join(lines)
 
 
