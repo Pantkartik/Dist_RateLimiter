@@ -81,5 +81,29 @@ class AggregateTest(unittest.TestCase):
         self.assertNotIn("## S8: consistent_hash", text)
 
 
+class ChaosReportTest(unittest.TestCase):
+    @staticmethod
+    def chaos(algo, mttr, n):
+        r = run("S9", algo, 0.0, n)
+        r["config"].update({"fault": "sigkill_redis_then_restart", "rate": 5000.0, "baseline_s": 8.0, "fault_s": 8.0,
+                            "recovery_s": 12.0, "keys": 1000})
+        r["metrics"] = {"M11_availability_fault": 1.0, "allowed_rate_fault": 0.5, "M13_over_admissions_fault": 10,
+                        "M13_false_rejects_fault": 5, "M4_p50_ms_fault": 0.1, "M4_p99_ms_fault": 1.0,
+                        "misdecision_rate_baseline": 0.001, "breaker_open_after_ms": 20, "M12_mttr_ms": mttr}
+        return r
+
+    def test_missing_recovery_is_excluded_from_the_median_and_counted(self):
+        runs = [self.chaos("a", 1000, 1), self.chaos("a", 3000, 2), self.chaos("a", -1, 3)]
+        row = aggregate.summarise(runs)[("S9", "a")]
+        self.assertEqual(row["metrics"]["M12_mttr_ms"][0], 2000)
+        self.assertEqual(row["did_not_happen"]["M12_mttr_ms"], 1)
+        self.assertIn("2,000 (1 did not)", aggregate.render(aggregate.summarise(runs)))
+
+    def test_never_recovering_is_reported_as_never(self):
+        text = aggregate.render(aggregate.summarise([self.chaos("raw", -1, 1)]))
+        self.assertIn("never (1 of 1)", text)
+        self.assertIn("S9 summary", text)
+
+
 if __name__ == "__main__":
     unittest.main()

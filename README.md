@@ -13,8 +13,9 @@ from a command. See `docs/ALGORITHMS.md` for the algorithms and complexity.
   killed and restarted (done).
 - Milestone 5: L1 permit cache with prefetch, `LOCAL_FALLBACK` policy, hot-key scenario S6 (done).
 - Milestone 6: consistent-hash ring with virtual nodes, sharded routing, key-movement benchmark S8 (done).
-- Not started: middleware, metrics endpoint, S9/S10 chaos benchmarks, CI
-  benchmark gate, AWS deployment.
+- Milestone 7: chaos scenarios S9 (SIGKILL Redis under load) and S10 (200 ms Redis latency) measuring availability,
+  misdecisions and time to recover for each fail policy (done).
+- Not started: middleware, metrics endpoint, CI benchmark gate, AWS deployment.
 
 ## Build, test, benchmark
 
@@ -23,7 +24,7 @@ Requires JDK 21, Gradle 8, Python 3 and `redis-server` on PATH.
 ```
 make test                     # unit, property, Redis integration and outage tests, plus analysis tests
 make bench SCENARIO=S3        # 5 runs x 10 s, raw JSON into results/
-make bench-all                # S2 to S6 (about 30 minutes); S8 runs in seconds: make bench SCENARIO=S8
+make bench-all                # S2 to S6, S9, S10 (about 1 hour); S8 runs in seconds: make bench SCENARIO=S8
 make report                   # results/*.json -> docs/BENCHMARKS.md (median, 95% bootstrap CI)
 ```
 

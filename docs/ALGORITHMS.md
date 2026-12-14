@@ -145,3 +145,28 @@ Trade-offs and limits:
 - Failover to the next node on the ring (`nodesFor`) exists as a primitive but is not wired in; wrap each shard's
   source in a `ResilientRateLimiter` for a breaker and fail policy per shard.
 - Not done: the PRD's comparison against Redis Cluster's own slot sharding.
+
+## Chaos under load (milestone 7)
+
+S9 and S10 drive 5,000 req/s open loop (latency from intended send time) for 8 s of baseline, 8 s of fault and 12 s of
+recovery, over 1,000 keys with a tight rule (2 req/s, burst 2) so that a policy's effect on admission is visible. An
+in-process token bucket with the same rule decides every request too (the shadow); disagreements are counted as
+over-admissions (real allowed, shadow denied) or false rejects (the reverse), and the same rate before the fault is
+the noise floor of that comparison (0.03% to 0.09%).
+
+- S9 SIGKILLs the Redis process and restarts it on the same port (it comes back empty). S10 delays Redis replies by
+  200 ms through an in-repo TCP proxy.
+- `raw_lua` (no breaker) is the unprotected baseline. S9: 0.07% of requests are answered during the outage. S10: p50
+  501 ms, 55% of requests answered (socket timeout 300 ms, connection pool exhausted).
+- The breaker opens within a few milliseconds of a kill (S9) and about one injected latency after a slowdown (S10),
+  because a slow call is only noticed when it finishes. After that, protected variants answer in microseconds
+  (p50 0.013 ms) at 100% availability. `FAIL_OPEN` allows everything (24.5k over-admissions in 8 s at this rule),
+  `FAIL_CLOSED` rejects everything (15.5k false rejects), `LOCAL_FALLBACK` lands at about 41% allowed, which is
+  what the rule itself allows (2 of the 5 requests per second each key receives). Its 4.1k over-admissions and 3.4k
+  false rejects against the shadow are not a limit violation: the two buckets hold different state (the local one
+  started when the breaker opened, the shadow's has run all along), so they disagree about which requests to admit,
+  not about how many.
+- Time to recover is set by the breaker's open duration, not by Redis (which is back in about 240 ms, the raw figure).
+- Failure modes found while building this: a crashed server leaves every idle pooled connection dead, so each probe
+  fails until the pool is flushed (fixed in the benchmark by validating on borrow); and Jedis pins virtual threads
+  during socket I/O, so a slow store can throttle a virtual-thread caller itself.

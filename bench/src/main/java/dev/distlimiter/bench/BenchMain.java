@@ -8,6 +8,10 @@ import dev.distlimiter.core.RateLimiter;
 import dev.distlimiter.core.TokenSource;
 import dev.distlimiter.core.l1.L1CachedRateLimiter;
 import dev.distlimiter.core.l1.L1Config;
+import dev.distlimiter.core.algo.TokenBucketLimiter;
+import dev.distlimiter.core.resilience.FailPolicy;
+import dev.distlimiter.core.resilience.ResilienceConfig;
+import dev.distlimiter.core.resilience.ResilientRateLimiter;
 import dev.distlimiter.core.shard.ConsistentHashRing;
 import dev.distlimiter.redis.NaiveFixedWindowLimiter;
 import dev.distlimiter.redis.NonAtomicTokenBucketLimiter;
@@ -39,6 +43,10 @@ import java.util.function.Supplier;
  * S5 (open-loop step load, finds the knee):    --rates 2000,5000,10000,... --step-duration 8 --step-warmup 2
  * S6 (open loop, one hot key, L1 cache vs none): --rate 5000 --hot-fraction 0.8 --limit 10000 --l1-batch 100 --l1-ttl-ms 50
  * S8 (key movement on resharding, no Redis use): --nodes 4,8,16 --vnodes 16,64,256,1024 --keys 200000 --seed 1
+ * S9 (SIGKILL Redis under load) / S10 (200 ms Redis latency via a fault proxy), open loop, scripted fault:
+ *     --rate 5000 --keys 1000 --limit 2 --burst 2 --warmup 3 --baseline 8 --fault 8 --recovery 12 --bucket-ms 250
+ *     --breaker-threshold 5 --open-s 5 --slow-ms 100 --socket-timeout-ms 300 --latency-ms 200
+ *     algorithms: raw_lua (no protection), resilient_fail_open, resilient_fail_closed, resilient_local_fallback
  * any scenario:                              --label NAME (result file/scenario name, e.g. S6b for a variant)
  * S4/S5/S6 common:                             --slo-p99-ms 5 --max-error-rate 0.001 --algorithms a,b
  * </pre>
@@ -50,6 +58,11 @@ public final class BenchMain {
     static final String NON_ATOMIC = "non_atomic_get_set";
     static final String NAIVE_FIXED = "naive_incr_fixed_window";
     static final String L1_LUA = "l1_lua_token_bucket";
+
+    static final String RAW_LUA = "raw_lua";
+    static final String FAIL_OPEN = "resilient_fail_open";
+    static final String FAIL_CLOSED = "resilient_fail_closed";
+    static final String LOCAL_FALLBACK = "resilient_local_fallback";
 
     private static final double WINDOW_SECONDS = 1.0;
     private static final double LUA_MAX_EPSILON = 0.01;       // S2/S3 pass criterion for the Lua limiter
@@ -101,7 +114,9 @@ public final class BenchMain {
             case "S5" -> stepLoad(label, algos(LUA));
             case "S6" -> hotKey(label, algos(LUA + "," + L1_LUA));
             case "S8" -> reshard(label);
-            default -> throw new IllegalArgumentException("unsupported scenario " + scenario + " (S2, S3, S4, S5, S6, S8)");
+            case "S9", "S10" -> chaos(label, scenario.equals("S9"),
+                    algos(RAW_LUA + "," + FAIL_OPEN + "," + FAIL_CLOSED + "," + LOCAL_FALLBACK));
+            default -> throw new IllegalArgumentException("unsupported scenario " + scenario + " (S2..S6, S8, S9, S10)");
         };
     }
 
@@ -268,6 +283,148 @@ public final class BenchMain {
             }
         }
         return allPass;
+    }
+
+    // ---- S9 / S10 ----
+
+    /**
+     * A scripted fault under open-loop load. S9 SIGKILLs a Redis server and restarts it on the same port; S10 adds
+     * latency between the client and a healthy Redis through an in-repo TCP proxy. {@code raw_lua} (no breaker) is the
+     * unprotected baseline: the pass criterion for it is that the problem is reproduced. The resilient variants wrap
+     * the same Lua limiter in the circuit breaker with a fail policy; their pass criteria follow the policy's contract.
+     */
+    private boolean chaos(String scenario, boolean kill, List<String> algorithms) throws Exception {
+        int runs = Integer.parseInt(a.getOrDefault("runs", "5"));
+        double rate = Double.parseDouble(a.getOrDefault("rate", "5000"));
+        int keys = Integer.parseInt(a.getOrDefault("keys", "1000"));
+        long limit = Long.parseLong(a.getOrDefault("limit", "2"));
+        long burst = Long.parseLong(a.getOrDefault("burst", Long.toString(limit)));
+        double warmup = Double.parseDouble(a.getOrDefault("warmup", "3"));
+        double baseline = Double.parseDouble(a.getOrDefault("baseline", "8"));
+        double fault = Double.parseDouble(a.getOrDefault("fault", "8"));
+        double recovery = Double.parseDouble(a.getOrDefault("recovery", "12"));
+        long bucketMs = Long.parseLong(a.getOrDefault("bucket-ms", "250"));
+        int threshold = Integer.parseInt(a.getOrDefault("breaker-threshold", "5"));
+        double openS = Double.parseDouble(a.getOrDefault("open-s", "5"));
+        long slowMs = Long.parseLong(a.getOrDefault("slow-ms", "100"));
+        int socketTimeoutMs = Integer.parseInt(a.getOrDefault("socket-timeout-ms", "300"));
+        long latencyMs = Long.parseLong(a.getOrDefault("latency-ms", "200"));
+        long seed = Long.parseLong(a.getOrDefault("seed", "1"));
+        RateLimitConfig cfg = new RateLimitConfig(limit, Duration.ofMillis((long) (WINDOW_SECONDS * 1000)), burst);
+        boolean allPass = true;
+        for (String algo : algorithms) {
+            for (int run = 1; run <= runs; run++) {
+                try (RedisProcess redis = new RedisProcess()) {
+                    redis.start();
+                    FaultProxy proxy = kill ? null : new FaultProxy("127.0.0.1", redis.port());
+                    JedisPoolConfig pc = new JedisPoolConfig();
+                    pc.setMaxTotal(512);
+                    pc.setMaxIdle(512);
+                    pc.setMinIdle(32);
+                    pc.setMaxWait(Duration.ofMillis(500));
+                    // After a crash every idle pooled connection is dead; without validation each breaker probe would
+                    // spend one of them and fail, stretching recovery by one open period per stale connection.
+                    pc.setTestOnBorrow(kill);
+                    int port = kill ? redis.port() : proxy.port();
+                    try (JedisPool chaosPool = new JedisPool(pc, "127.0.0.1", port, socketTimeoutMs)) {
+                        String prefix = "chaos:" + UUID.randomUUID() + ":";
+                        var lua = new RedisTokenBucketLimiter(chaosPool, cfg, prefix);
+                        ResilientRateLimiter resilient = null;
+                        RateLimiter limiter = lua;
+                        if (!algo.equals(RAW_LUA)) {
+                            FailPolicy policy = switch (algo) {
+                                case FAIL_OPEN -> FailPolicy.FAIL_OPEN;
+                                case FAIL_CLOSED -> FailPolicy.FAIL_CLOSED;
+                                case LOCAL_FALLBACK -> FailPolicy.LOCAL_FALLBACK;
+                                default -> throw new IllegalArgumentException("unknown algorithm " + algo);
+                            };
+                            ResilienceConfig rc = new ResilienceConfig(policy, threshold, Duration.ofMillis((long) (openS * 1000)),
+                                    kill ? null : Duration.ofMillis(slowMs));
+                            RateLimiter local = policy == FailPolicy.LOCAL_FALLBACK ? new TokenBucketLimiter(cfg, Clock.system()) : null;
+                            resilient = new ResilientRateLimiter(lua, rc, Clock.system(), local);
+                            limiter = resilient;
+                        }
+                        final ResilientRateLimiter breaker = resilient;
+                        limiter.tryAcquire("warm");
+                        RateLimiter shadow = new TokenBucketLimiter(cfg, Clock.system());
+                        ChaosRunner.Fault f = kill
+                                ? new ChaosRunner.Fault() {
+                                    public void inject() throws Exception { redis.kill(); }
+
+                                    public void remove() throws Exception { redis.start(); }
+                                }
+                                : new ChaosRunner.Fault() {
+                                    public void inject() { proxy.setLatencyMillis(latencyMs); }
+
+                                    public void remove() { proxy.clearFaults(); }
+                                };
+                        Map<String, Object> m = ChaosRunner.run(limiter, shadow, f,
+                                () -> breaker == null ? "CLOSED" : breaker.state().name(),
+                                new ChaosRunner.Config(rate, keys, seed + run, warmup, baseline, fault, recovery, bucketMs));
+                        if (breaker != null) {
+                            var st = breaker.stats();
+                            m.put("breaker_times_opened", st.timesOpened());
+                        }
+                        boolean pass = chaosPass(algo, kill, m, limit, burst, keys, fault, openS, latencyMs);
+                        allPass &= pass;
+                        Map<String, Object> config = baseConfig(algo, limit, burst);
+                        config.put("loop", "open");
+                        config.put("fault", kill ? "sigkill_redis_then_restart" : "latency_ms=" + latencyMs);
+                        config.put("rate", rate);
+                        config.put("keys", keys);
+                        config.put("seed", seed + run);
+                        config.put("warmup_s", warmup);
+                        config.put("baseline_s", baseline);
+                        config.put("fault_s", fault);
+                        config.put("recovery_s", recovery);
+                        config.put("bucket_ms", bucketMs);
+                        config.put("socket_timeout_ms", socketTimeoutMs);
+                        if (!algo.equals(RAW_LUA)) {
+                            config.put("breaker_threshold", threshold);
+                            config.put("breaker_open_s", openS);
+                            if (!kill) config.put("slow_call_ms", slowMs);
+                        }
+                        write(scenario, algo, run, config, m, pass, null);
+                        System.out.printf("%s %-26s run %d/%d  avail=%.4f allowed=%.3f over=%d falseRej=%d p50=%.2f p99=%.1f ms  open_after=%d ms  MTTR=%d ms  base misdec=%.4f  %s%n",
+                                scenario, algo, run, runs, (double) m.get("M11_availability_fault"),
+                                (double) m.get("allowed_rate_fault"), (long) m.get("M13_over_admissions_fault"),
+                                (long) m.get("M13_false_rejects_fault"), (double) m.get("M4_p50_ms_fault"),
+                                (double) m.get("M4_p99_ms_fault"), (long) m.get("breaker_open_after_ms"),
+                                (long) m.get("M12_mttr_ms"), (double) m.get("misdecision_rate_baseline"), pass ? "PASS" : "FAIL");
+                    } finally {
+                        if (proxy != null) proxy.close();
+                    }
+                }
+            }
+        }
+        return allPass;
+    }
+
+    private static boolean chaosPass(String algo, boolean kill, Map<String, Object> m, long limit, long burst, int keys,
+                                     double faultS, double openS, long latencyMs) {
+        double avail = (double) m.get("M11_availability_fault");
+        double allowedRate = (double) m.get("allowed_rate_fault");
+        long allowed = (long) m.get("allowed_fault");
+        long mttr = (long) m.get("M12_mttr_ms");
+        if (algo.equals(RAW_LUA)) {
+            // No protection: the outage must be visible, as failed requests (S9) or as latency near the injected delay (S10).
+            return kill ? avail < 0.5 : (double) m.get("M4_p99_ms_fault") >= 0.9 * latencyMs;
+        }
+        boolean recovered = mttr >= 0 && mttr <= (long) (openS * 1000) + 2000;
+        boolean opened = (long) m.get("breaker_open_after_ms") >= 0 && (long) m.get("breaker_open_after_ms") <= 2000;
+        // A latency fault is only noticed once slow calls complete, so requests dispatched in that detection window
+        // (about one injected latency's worth of traffic) still get the store's real decision: allow some slack there.
+        double slack = kill ? 0.01 : 0.05;
+        boolean policyHolds = switch (algo) {
+            case FAIL_OPEN -> avail >= 0.99 && allowedRate >= 1 - slack;
+            case FAIL_CLOSED -> avail >= 0.99 && allowedRate <= slack;
+            // Each key may spend its burst, then refills at `limit`/s: the local limiter bounds what the fleet admits.
+            case LOCAL_FALLBACK -> avail >= 0.99 && allowed <= 1.1 * (keys * (double) burst + limit * (double) keys * faultS);
+            default -> false;
+        };
+        // During a latency fault most requests must be answered without waiting on the store (breaker open).
+        boolean fast = kill || (double) m.get("M4_p50_ms_fault") < 5.0;
+        return policyHolds && recovered && opened && fast;
     }
 
     // ---- S8 ----
