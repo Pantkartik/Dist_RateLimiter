@@ -42,7 +42,7 @@ make synth                       # writes infra/cdk.out/DistLimiter.template.jso
 
 # 3. Deploy (this starts billing). Replace the CIDR with your own public IP.
 cd infra                         # contains cdk.json, which tells the CDK how to run the Java app
-npx aws-cdk@2 bootstrap          # once per account/region
+npx aws-cdk@2 bootstrap -c allowedCidr=<your-ip>/32          # once per account/region
 npx aws-cdk@2 deploy -c allowedCidr=<your-ip>/32 -c budgetUsd=10 -c budgetEmail=<you@example.com>
 
 # 4. Push the image to the ECR repository from the stack output, then the instance pulls it on boot
