@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import dev.distlimiter.core.RateLimitConfig;
 import dev.distlimiter.core.RateLimiter;
+import dev.distlimiter.redis.NaiveFixedWindowLimiter;
 import dev.distlimiter.redis.NonAtomicTokenBucketLimiter;
 import dev.distlimiter.redis.RedisTokenBucketLimiter;
 import redis.clients.jedis.Jedis;
@@ -14,98 +15,256 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 /**
- * Usage: BenchMain --scenario S2|S3 [--runs 5] [--out results] [--redis host:port]
- *                  [--clients 500] [--duration 10] [--limit 1000] [--burst 1000]
+ * Usage: BenchMain --scenario S2|S3|S4|S5 [--runs 5] [--out results] [--redis host:port] [options]
+ *
+ * <pre>
+ * S2/S3 (concurrent single key, closed loop):  --clients 500 --duration 10 --limit 1000 --burst 1000
+ * S4 (steady open loop, many keys):            --rate 5000 --duration 20 --warmup 5 --keys 1000 --seed 1
+ * S5 (open-loop step load, finds the knee):    --rates 2000,5000,10000,... --step-duration 8 --step-warmup 2
+ * S4/S5 common:                                --slo-p99-ms 5 --max-error-rate 0.001 --algorithms a,b
+ * </pre>
  * Writes one JSON file per run and algorithm (schema: PRD 7.2.1 plus algorithm/pass fields).
  */
 public final class BenchMain {
 
+    static final String LUA = "lua_token_bucket";
+    static final String NON_ATOMIC = "non_atomic_get_set";
+    static final String NAIVE_FIXED = "naive_incr_fixed_window";
+
     private static final double WINDOW_SECONDS = 1.0;
     private static final double LUA_MAX_EPSILON = 0.01;       // S2/S3 pass criterion for the Lua limiter
     private static final double BASELINE_MIN_EPSILON = 0.05;  // S3: the race must be reproduced
+    private static final double MIN_ACHIEVED_FRACTION = 0.99; // open loop: generator must hold the offered rate
+    /** Latency scenarios use a limit that never rejects, so every request does the full limiter work. */
+    private static final long OPEN_LOOP_LIMIT = 1_000_000;
+
+    private final Map<String, String> a;
+    private final JedisPool pool;
+    private final Map<String, Object> env;
+    private final String sha = Environment.gitSha();
+    private final Path out;
+    private final ObjectMapper mapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+
+    private BenchMain(Map<String, String> args, JedisPool pool, Map<String, Object> env) {
+        this.a = args;
+        this.pool = pool;
+        this.env = env;
+        this.out = Path.of(args.getOrDefault("out", "results"));
+    }
 
     public static void main(String[] argv) throws Exception {
         Map<String, String> a = parse(argv);
-        String scenario = a.getOrDefault("scenario", "S2");
-        int runs = Integer.parseInt(a.getOrDefault("runs", "5"));
-        int clients = Integer.parseInt(a.getOrDefault("clients", "500"));
-        double duration = Double.parseDouble(a.getOrDefault("duration", "10"));
-        long limit = Long.parseLong(a.getOrDefault("limit", "1000"));
-        long burst = Long.parseLong(a.getOrDefault("burst", Long.toString(limit)));
-        Path out = Path.of(a.getOrDefault("out", "results"));
         String[] hp = a.getOrDefault("redis", "127.0.0.1:6379").split(":");
-
-        List<String> algorithms = switch (scenario) {
-            case "S2" -> List.of("lua_token_bucket");
-            case "S3" -> List.of("non_atomic_get_set", "lua_token_bucket");
-            default -> throw new IllegalArgumentException("unsupported scenario " + scenario + " (S2, S3)");
-        };
-
+        int poolSize = Math.max(Integer.parseInt(a.getOrDefault("clients", "500")), 512) + 8;
         JedisPoolConfig pc = new JedisPoolConfig();
-        pc.setMaxTotal(clients + 8);
-        pc.setMaxIdle(clients + 8);
-        pc.setMinIdle(Math.min(clients, 64));
+        pc.setMaxTotal(poolSize);
+        pc.setMaxIdle(poolSize);
+        pc.setMinIdle(64);
         pc.setMaxWait(Duration.ofSeconds(30));
         try (JedisPool pool = new JedisPool(pc, hp[0], Integer.parseInt(hp[1]), 5000)) {
             Map<String, Object> env;
             try (Jedis j = pool.getResource()) {
                 env = Environment.capture(j);
             }
-            String sha = Environment.gitSha();
-            Files.createDirectories(out);
-            ObjectMapper mapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
-            boolean allPass = true;
-
-            for (String algo : algorithms) {
-                for (int run = 1; run <= runs; run++) {
-                    String prefix = "bench:" + UUID.randomUUID() + ":";
-                    RateLimitConfig cfg = new RateLimitConfig(limit, Duration.ofMillis((long) (WINDOW_SECONDS * 1000)), burst);
-                    RateLimiter limiter = switch (algo) {
-                        case "lua_token_bucket" -> new RedisTokenBucketLimiter(pool, cfg, prefix);
-                        default -> new NonAtomicTokenBucketLimiter(pool, cfg, prefix);
-                    };
-                    limiter.tryAcquire("warm"); // load script / warm connection on a different key
-                    var r = ConcurrentKeyScenario.run(limiter, "hot", clients, duration, limit, WINDOW_SECONDS, burst);
-
-                    boolean pass = algo.equals("lua_token_bucket")
-                            ? r.overAdmission() <= LUA_MAX_EPSILON
-                            : r.overAdmission() > BASELINE_MIN_EPSILON;
-                    allPass &= pass;
-
-                    Map<String, Object> config = new LinkedHashMap<>();
-                    config.put("algorithm", algo);
-                    config.put("limit", limit);
-                    config.put("burst", burst);
-                    config.put("window_s", WINDOW_SECONDS);
-                    config.put("clients", clients);
-                    config.put("duration_s", duration);
-                    config.put("warmup_s", 0);
-                    config.put("loop", "closed");
-                    Map<String, Object> result = new LinkedHashMap<>();
-                    result.put("scenario", scenario);
-                    result.put("git_sha", sha);
-                    result.put("timestamp", Instant.now().toString());
-                    result.put("env", env);
-                    result.put("config", config);
-                    result.put("metrics", r.metrics());
-                    result.put("pass", pass);
-                    result.put("run", run);
-
-                    Path file = out.resolve(scenario + "_" + algo + "_run" + run + ".json");
-                    mapper.writeValue(file.toFile(), result);
-                    System.out.printf("%s %-20s run %d/%d  admitted=%d ideal=%.0f eps=%+.2f%%  %s%n",
-                            scenario, algo, run, runs, r.admitted(), r.ideal(), r.overAdmission() * 100,
-                            pass ? "PASS" : "FAIL");
-                }
-            }
-            System.exit(allPass ? 0 : 1);
+            boolean ok = new BenchMain(a, pool, env).run(a.getOrDefault("scenario", "S2"));
+            System.exit(ok ? 0 : 1);
         }
+    }
+
+    private boolean run(String scenario) throws Exception {
+        Files.createDirectories(out);
+        return switch (scenario) {
+            case "S2" -> closedLoopSingleKey(scenario, algos(LUA));
+            case "S3" -> closedLoopSingleKey(scenario, algos(NON_ATOMIC + "," + LUA));
+            case "S4" -> steady(scenario, algos(LUA + "," + NAIVE_FIXED + "," + NON_ATOMIC));
+            case "S5" -> stepLoad(scenario, algos(LUA));
+            default -> throw new IllegalArgumentException("unsupported scenario " + scenario + " (S2, S3, S4, S5)");
+        };
+    }
+
+    private List<String> algos(String defaults) {
+        return Arrays.asList(a.getOrDefault("algorithms", defaults).split(","));
+    }
+
+    private RateLimiter newLimiter(String algo, RateLimitConfig cfg) {
+        String prefix = "bench:" + UUID.randomUUID() + ":";
+        return switch (algo) {
+            case LUA -> new RedisTokenBucketLimiter(pool, cfg, prefix);
+            case NON_ATOMIC -> new NonAtomicTokenBucketLimiter(pool, cfg, prefix);
+            case NAIVE_FIXED -> new NaiveFixedWindowLimiter(pool, cfg, prefix);
+            default -> throw new IllegalArgumentException("unknown algorithm " + algo);
+        };
+    }
+
+    // ---- S2 / S3 ----
+
+    private boolean closedLoopSingleKey(String scenario, List<String> algorithms) throws Exception {
+        int runs = Integer.parseInt(a.getOrDefault("runs", "5"));
+        int clients = Integer.parseInt(a.getOrDefault("clients", "500"));
+        double duration = Double.parseDouble(a.getOrDefault("duration", "10"));
+        long limit = Long.parseLong(a.getOrDefault("limit", "1000"));
+        long burst = Long.parseLong(a.getOrDefault("burst", Long.toString(limit)));
+        boolean allPass = true;
+        for (String algo : algorithms) {
+            for (int run = 1; run <= runs; run++) {
+                RateLimitConfig cfg = new RateLimitConfig(limit, Duration.ofMillis((long) (WINDOW_SECONDS * 1000)), burst);
+                RateLimiter limiter = newLimiter(algo, cfg);
+                limiter.tryAcquire("warm"); // load script / warm connection on a different key
+                var r = ConcurrentKeyScenario.run(limiter, "hot", clients, duration, limit, WINDOW_SECONDS, burst);
+                boolean pass = algo.equals(LUA) ? r.overAdmission() <= LUA_MAX_EPSILON
+                        : r.overAdmission() > BASELINE_MIN_EPSILON;
+                allPass &= pass;
+                Map<String, Object> config = baseConfig(algo, limit, burst);
+                config.put("clients", clients);
+                config.put("duration_s", duration);
+                config.put("warmup_s", 0);
+                config.put("loop", "closed");
+                write(scenario, algo, run, config, r.metrics(), pass, null);
+                System.out.printf("%s %-24s run %d/%d  admitted=%d ideal=%.0f eps=%+.2f%%  %s%n",
+                        scenario, algo, run, runs, r.admitted(), r.ideal(), r.overAdmission() * 100, pass ? "PASS" : "FAIL");
+            }
+        }
+        return allPass;
+    }
+
+    // ---- S4 ----
+
+    private boolean steady(String scenario, List<String> algorithms) throws Exception {
+        int runs = Integer.parseInt(a.getOrDefault("runs", "5"));
+        double rate = Double.parseDouble(a.getOrDefault("rate", "5000"));
+        double duration = Double.parseDouble(a.getOrDefault("duration", "20"));
+        double warmup = Double.parseDouble(a.getOrDefault("warmup", "5"));
+        int keys = Integer.parseInt(a.getOrDefault("keys", "1000"));
+        long seed = Long.parseLong(a.getOrDefault("seed", "1"));
+        double slo = Double.parseDouble(a.getOrDefault("slo-p99-ms", "5"));
+        double maxErr = Double.parseDouble(a.getOrDefault("max-error-rate", "0.001"));
+        boolean allPass = true;
+        for (String algo : algorithms) {
+            for (int run = 1; run <= runs; run++) {
+                RateLimiter limiter = newLimiter(algo, openLoopLimiterConfig());
+                limiter.tryAcquire("warm");
+                var r = OpenLoopRunner.run(limiter, new OpenLoopRunner.Config(rate, duration, warmup, keys, seed + run));
+                boolean pass = meets(r, rate, slo, maxErr);
+                allPass &= pass;
+                Map<String, Object> config = openLoopConfig(algo, rate, duration, warmup, keys, seed + run, slo, maxErr);
+                write(scenario, algo, run, config, r.metrics(), pass, null);
+                System.out.printf("%s %-24s run %d/%d  rate=%.0f achieved=%.0f p50=%.2f p99=%.2f p99.9=%.2f ms err=%.3f%%  %s%n",
+                        scenario, algo, run, runs, rate, r.achievedRps(), (double) r.metrics().get("M4_p50_ms"),
+                        r.p99Ms(), (double) r.metrics().get("M4_p999_ms"), r.errorRate() * 100, pass ? "PASS" : "FAIL");
+            }
+        }
+        return allPass;
+    }
+
+    // ---- S5 ----
+
+    private boolean stepLoad(String scenario, List<String> algorithms) throws Exception {
+        int runs = Integer.parseInt(a.getOrDefault("runs", "5"));
+        double[] rates = Arrays.stream(a.getOrDefault("rates", "2000,5000,10000,15000,20000,30000,40000,60000").split(","))
+                .mapToDouble(Double::parseDouble).toArray();
+        double stepDuration = Double.parseDouble(a.getOrDefault("step-duration", "8"));
+        double stepWarmup = Double.parseDouble(a.getOrDefault("step-warmup", "2"));
+        int keys = Integer.parseInt(a.getOrDefault("keys", "1000"));
+        long seed = Long.parseLong(a.getOrDefault("seed", "1"));
+        double slo = Double.parseDouble(a.getOrDefault("slo-p99-ms", "5"));
+        double maxErr = Double.parseDouble(a.getOrDefault("max-error-rate", "0.001"));
+        boolean allPass = true;
+        for (String algo : algorithms) {
+            for (int run = 1; run <= runs; run++) {
+                List<Map<String, Object>> steps = new ArrayList<>();
+                double knee = 0;
+                boolean broke = false;
+                for (double rate : rates) {
+                    RateLimiter limiter = newLimiter(algo, openLoopLimiterConfig()); // fresh keys and counters per step
+                    limiter.tryAcquire("warm");
+                    var r = OpenLoopRunner.run(limiter, new OpenLoopRunner.Config(rate, stepDuration, stepWarmup, keys, seed + run));
+                    boolean ok = meets(r, rate, slo, maxErr);
+                    Map<String, Object> step = new LinkedHashMap<>(r.metrics());
+                    step.put("meets_slo", ok);
+                    steps.add(step);
+                    System.out.printf("%s %-24s run %d/%d  offered=%.0f achieved=%.0f p99=%.2f ms err=%.3f%%  %s%n",
+                            scenario, algo, run, runs, rate, r.achievedRps(), r.p99Ms(), r.errorRate() * 100,
+                            ok ? "ok" : "SLO BROKEN");
+                    if (!ok) {
+                        broke = true;
+                        break;
+                    }
+                    knee = rate;
+                }
+                Map<String, Object> metrics = new LinkedHashMap<>();
+                metrics.put("M5_throughput_rps", knee);
+                metrics.put("knee_found", broke);
+                boolean pass = knee > 0;
+                allPass &= pass;
+                Map<String, Object> config = openLoopConfig(algo, 0, stepDuration, stepWarmup, keys, seed + run, slo, maxErr);
+                config.remove("rate");
+                config.put("rates", rates);
+                config.put("step_duration_s", stepDuration);
+                config.put("step_warmup_s", stepWarmup);
+                config.remove("duration_s");
+                config.remove("warmup_s");
+                write(scenario, algo, run, config, metrics, pass, steps);
+                System.out.printf("%s %-24s run %d/%d  knee=%.0f rps%s%n", scenario, algo, run, runs, knee,
+                        broke ? "" : " (SLO never broken: knee is a lower bound, raise --rates)");
+            }
+        }
+        return allPass;
+    }
+
+    // ---- helpers ----
+
+    private static boolean meets(OpenLoopRunner.Result r, double rate, double sloMs, double maxErr) {
+        return r.p99Ms() < sloMs && r.errorRate() <= maxErr && r.achievedRps() >= MIN_ACHIEVED_FRACTION * rate;
+    }
+
+    private static RateLimitConfig openLoopLimiterConfig() {
+        return new RateLimitConfig(OPEN_LOOP_LIMIT, Duration.ofSeconds(1), OPEN_LOOP_LIMIT);
+    }
+
+    private Map<String, Object> baseConfig(String algo, long limit, long burst) {
+        Map<String, Object> config = new LinkedHashMap<>();
+        config.put("algorithm", algo);
+        config.put("limit", limit);
+        config.put("burst", burst);
+        config.put("window_s", WINDOW_SECONDS);
+        return config;
+    }
+
+    private Map<String, Object> openLoopConfig(String algo, double rate, double duration, double warmup, int keys,
+                                               long seed, double slo, double maxErr) {
+        Map<String, Object> config = baseConfig(algo, OPEN_LOOP_LIMIT, OPEN_LOOP_LIMIT);
+        config.put("loop", "open");
+        config.put("rate", rate);
+        config.put("duration_s", duration);
+        config.put("warmup_s", warmup);
+        config.put("keys", keys);
+        config.put("seed", seed);
+        config.put("slo_p99_ms", slo);
+        config.put("max_error_rate", maxErr);
+        return config;
+    }
+
+    private void write(String scenario, String algo, int run, Map<String, Object> config, Map<String, Object> metrics,
+                       boolean pass, List<Map<String, Object>> steps) throws Exception {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("scenario", scenario);
+        result.put("git_sha", sha);
+        result.put("timestamp", Instant.now().toString());
+        result.put("env", env);
+        result.put("config", config);
+        result.put("metrics", metrics);
+        if (steps != null) result.put("steps", steps);
+        result.put("pass", pass);
+        result.put("run", run);
+        mapper.writeValue(out.resolve(scenario + "_" + algo + "_run" + run + ".json").toFile(), result);
     }
 
     private static Map<String, String> parse(String[] argv) {

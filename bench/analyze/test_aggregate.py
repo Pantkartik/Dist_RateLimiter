@@ -38,5 +38,18 @@ class AggregateTest(unittest.TestCase):
         self.assertFalse(s[("S2", "a")]["pass"])
 
 
+    def test_step_profile_and_config_rendering(self):
+        step = lambda rate, p99, ok: {"offered_rps": rate, "achieved_rps": rate, "M4_p99_ms": p99, "meets_slo": ok}
+        r = run("S5", "a", 0.0)
+        r["metrics"] = {"M5_throughput_rps": 100.0}
+        r["steps"] = [step(100, 1.0, True), step(200, 9.0, False)]
+        r["config"]["rates"] = [100, 200]
+        s = aggregate.summarise([r])
+        text = aggregate.render(s)
+        self.assertIn("Step profile", text)
+        self.assertIn("| 200 | 1/1 |", text)
+        self.assertIn("rates=[100, 200]", text)
+
+
 if __name__ == "__main__":
     unittest.main()

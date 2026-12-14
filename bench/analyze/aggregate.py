@@ -19,6 +19,13 @@ SEED = 20260101
 # Metrics shown in the report, in order, with a display format.
 METRICS = [
     ("M1_over_admission", "M1 over-admission", "pct"),
+    ("M4_p50_ms", "M4 p50 (ms)", "num"),
+    ("M4_p95_ms", "M4 p95 (ms)", "num"),
+    ("M4_p99_ms", "M4 p99 (ms)", "num"),
+    ("M4_p999_ms", "M4 p99.9 (ms)", "num"),
+    ("M5_throughput_rps", "M5 knee throughput (req/s)", "int"),
+    ("achieved_rps", "achieved rate (req/s)", "int"),
+    ("error_rate", "error rate", "pct"),
     ("M6_redis_calls_per_req", "M6 Redis calls / req", "num"),
     ("closed_loop_latency_p99_ms", "closed-loop p99 (ms)*", "num"),
     ("admitted", "admitted", "int"),
@@ -45,6 +52,36 @@ def fmt(value, kind):
     return f"{value:.3f}"
 
 
+def describe_config(cfg):
+    """Render every config field except the algorithm (already in the heading), skipping per-run seeds."""
+    skip = {"algorithm", "seed"}
+    parts = []
+    for k, v in cfg.items():
+        if k in skip:
+            continue
+        if isinstance(v, list):
+            v = "[" + ", ".join(f"{x:g}" if isinstance(x, (int, float)) else str(x) for x in v) + "]"
+        parts.append(f"{k}={v}")
+    return ", ".join(parts) + " (per-run seed = base seed + run number)" if "seed" in cfg else ", ".join(parts)
+
+
+def step_profile(row):
+    """S5: per offered rate, the median p99 over runs and how many runs met the SLO at that rate."""
+    by_rate = {}
+    for steps in row["steps"]:
+        for st in steps:
+            by_rate.setdefault(st["offered_rps"], []).append(st)
+    lines = ["| Offered (req/s) | Runs reaching this step | Median achieved (req/s) | Median p99 (ms) | Runs meeting SLO |",
+             "| --- | --- | --- | --- | --- |"]
+    for rate in sorted(by_rate):
+        sts = by_rate[rate]
+        lines.append(f"| {rate:,.0f} | {len(sts)}/{row['runs']} | "
+                     f"{statistics.median(s['achieved_rps'] for s in sts):,.0f} | "
+                     f"{statistics.median(s['M4_p99_ms'] for s in sts):.2f} | "
+                     f"{sum(1 for s in sts if s['meets_slo'])}/{len(sts)} |")
+    return lines
+
+
 def summarise(results):
     groups = {}
     for r in results:
@@ -54,6 +91,7 @@ def summarise(results):
     out = {}
     for key, runs in sorted(groups.items()):
         row = {"runs": len(runs), "pass": all(r.get("pass", False) for r in runs), "config": runs[0]["config"],
+               "steps": [r["steps"] for r in runs if "steps" in r],
                "env": runs[0]["env"], "git_sha": sorted({r["git_sha"] for r in runs}), "metrics": {}}
         for mid, _label, _kind in METRICS:
             vals = [r["metrics"][mid] for r in runs if mid in r["metrics"]]
@@ -73,8 +111,7 @@ def render(summary):
         cfg, env = row["config"], row["env"]
         lines += [f"## {scenario}: {algo}", "",
                   f"- runs: {row['runs']}, result: **{'PASS' if row['pass'] else 'FAIL'}**, git: {', '.join(row['git_sha'])}",
-                  f"- config: limit {cfg['limit']}, burst {cfg['burst']}, window {cfg['window_s']} s, "
-                  f"{cfg['clients']} clients, {cfg['duration_s']} s per run, warmup {cfg['warmup_s']} s, {cfg['loop']}-loop",
+                  "- config: " + describe_config(cfg),
                   f"- env: {env['cpu']} ({env['cores']} cores, {env['ram_gb']} GB), JVM {env['jvm']}, "
                   f"Redis {env['redis']}, instance {env['instance']}, region {env['region']}", "",
                   "| Metric | Median | 95% CI |", "| --- | --- | --- |"]
@@ -82,6 +119,8 @@ def render(summary):
             if mid in row["metrics"]:
                 med, lo, hi = row["metrics"][mid]
                 lines.append(f"| {label} | {fmt(med, kind)} | [{fmt(lo, kind)}, {fmt(hi, kind)}] |")
+        if row["steps"]:
+            lines += ["", "Step profile (a run stops at the first step that breaks the SLO):", ""] + step_profile(row)
         lines.append("")
 
     by_scenario = {}
@@ -95,9 +134,25 @@ def render(summary):
         for algo, v in s3.items():
             lines.append(f"| {algo} | {fmt(v, 'pct')} |")
         lines.append("")
+    s4 = {algo: row for (scenario, algo), row in summary.items() if scenario == "S4"}
+    if len(s4) > 1:
+        lines += ["## S4 summary: latency by implementation (open loop)", "",
+                  "| Implementation | p50 (ms) | p99 (ms) | p99.9 (ms) | Redis calls / req | Runs meeting SLO |",
+                  "| --- | --- | --- | --- | --- | --- |"]
+        for algo, row in s4.items():
+            m = row["metrics"]
+            lines.append(f"| {algo} | {m['M4_p50_ms'][0]:.3f} | {m['M4_p99_ms'][0]:.3f} | {m['M4_p999_ms'][0]:.3f} | "
+                         f"{m['M6_redis_calls_per_req'][0]:.2f} | {'all' if row['pass'] else 'not all'} |")
+        lines.append("")
     lines += ["## Limitations", "",
-              "- \\* Closed-loop latency suffers coordinated omission. It is reported for information only; "
-              "M4 latency claims need the open-loop (constant arrival rate) scenarios, which are not built yet.",
+              "- \\* Closed-loop latency (S2/S3 only) suffers coordinated omission and is for information only. "
+              "S4 and S5 are open loop: latency is measured from each request's intended send time.",
+              "- Client, load generator and Redis share one 4-core machine, so the generator competes with Redis for CPU; "
+              "latency and knee figures are not representative of a networked deployment. A run is invalid (fails) if the "
+              "generator does not hold 99% of the offered rate.",
+              "- S4/S5 use a limit that never rejects, so every request does the full limiter work; this measures decision "
+              "latency, not rejection behaviour. Warmup is 5 s (S4) and 2 s per step (S5), shorter than the PRD's 30 s.",
+              "- The S4 SLO (p99 < 5 ms) is applied to every implementation; baselines failing it is a result, not a bug.",
               "- Client and Redis share one machine here, so absolute numbers are not representative of a networked deployment.",
               "- The non-atomic baseline's over-admission depends strongly on concurrency (here 500 closed-loop clients "
               "with no think time); treat the size of the number as an upper-end demonstration of the race, not a typical rate.",
