@@ -20,6 +20,7 @@ from a command. See `docs/ALGORITHMS.md` for the algorithms and complexity.
 - Milestone 9: Spring Boot filter and FastAPI middleware with a Prometheus metrics endpoint (`docs/SERVICE.md`).
 - Milestone 10: S1 boundary burst (M3), M2 false rejects, M14 memory per key, S11 rule hot-reload via `reconfigure`.
 - Milestone 11: `ClusterTokenBucketLimiter`, Redis Cluster comparison S13, service-layer overhead S14.
+- Milestone 12: design doc (`docs/DESIGN.md`), ADRs (`docs/adr/`), runnable demo (`make demo`, `docs/DEMO.md`).
 - Not started: AWS deployment, S7 scale-out and S12 clock skew measurements (see docs/ALGORITHMS.md).
 
 ## Build, test, benchmark

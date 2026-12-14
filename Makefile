@@ -1,4 +1,4 @@
-.PHONY: test test-python bench bench-all report plots gate gate-run gate-baseline clean
+.PHONY: test test-python demo bench bench-all report plots gate gate-run gate-baseline clean
 
 REDIS_PORT ?= 6390
 SCENARIO ?= S2
@@ -13,6 +13,10 @@ BENCH_ARGS ?=
 test:
 	gradle --no-daemon test
 	python3 -m unittest discover -s bench/analyze -p 'test_*.py'
+
+# Narrated walk-through: Spring service + real Redis that is killed and restarted under traffic (needs redis-server).
+demo:
+	gradle --no-daemon -q :bench:run -PmainClass=dev.distlimiter.bench.DemoMain
 
 # FastAPI middleware tests (need redis-server on PATH and pip access): creates python/.venv on first use.
 test-python:

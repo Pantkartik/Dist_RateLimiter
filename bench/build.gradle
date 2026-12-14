@@ -13,7 +13,7 @@ dependencies {
     implementation 'com.fasterxml.jackson.core:jackson-databind:2.17.2'
 }
 
-application { mainClass = 'dev.distlimiter.bench.BenchMain' }
+application { mainClass = project.findProperty('mainClass') ?: 'dev.distlimiter.bench.BenchMain' }
 
 dependencies {
     testImplementation platform('org.junit:junit-bom:5.10.3')
