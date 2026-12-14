@@ -13,4 +13,12 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
-      - run: gradle --no-daemon test
+      # Maven Central intermittently answers 429 to shared CI runners; retry dependency resolution.
+      - name: Test
+        run: |
+          for attempt in 1 2 3; do
+            gradle --no-daemon test && exit 0
+            echo "attempt $attempt failed; retrying in $((attempt * 20))s"
+            sleep $((attempt * 20))
+          done
+          exit 1
