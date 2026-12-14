@@ -27,6 +27,7 @@ public final class ClusterTokenBucketLimiter implements RateLimiter, TokenSource
     private final JedisCluster cluster;
     private final String keyPrefix;
     private final List<String> staticArgs;
+    /** SHA-1 of the bundled script. The script is a constant resource, so this never changes; NOSCRIPT is handled by re-sending the body. */
     private final String sha;
     private final AtomicLong calls = new AtomicLong();
 

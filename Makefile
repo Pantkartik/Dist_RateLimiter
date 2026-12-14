@@ -1,4 +1,4 @@
-.PHONY: test test-python demo bench bench-all report plots gate gate-run gate-baseline clean
+.PHONY: test test-python demo synth cost bench bench-all report plots gate gate-run gate-baseline clean
 
 REDIS_PORT ?= 6390
 SCENARIO ?= S2
@@ -81,3 +81,11 @@ gate-baseline:
 
 clean:
 	gradle --no-daemon clean
+
+# Synthesize the CloudFormation template only. Needs no AWS credentials and creates nothing.
+synth:
+	mkdir -p $(CURDIR)/infra/cdk.out && CDK_OUTDIR=$(CURDIR)/infra/cdk.out CDK_CONTEXT_JSON='{"allowedCidr":"203.0.113.7/32"}' gradle --no-daemon -q :infra:run
+
+# M15 from infra/prices.json (fill it first) and a throughput measured on the deployed stack: make cost RPS=2000
+cost:
+	python3 scripts/cost.py --rps $(RPS)

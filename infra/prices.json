@@ -1,0 +1,13 @@
+{
+  "_comment": "Fill every null from the official AWS pricing pages for your region, then run `make cost`. No number here is a guess: the script refuses to compute while any value is null.",
+  "region": null,
+  "retrieved_on": null,
+  "usd_per_hour": {
+    "ec2_instance": null,
+    "elasticache_node": null,
+    "application_load_balancer_fixed": null
+  },
+  "usd_per_lcu_hour": null,
+  "assumed_lcu_per_hour": null,
+  "hosts": 1
+}

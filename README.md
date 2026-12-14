@@ -21,6 +21,7 @@ from a command. See `docs/ALGORITHMS.md` for the algorithms and complexity.
 - Milestone 10: S1 boundary burst (M3), M2 false rejects, M14 memory per key, S11 rule hot-reload via `reconfigure`.
 - Milestone 11: `ClusterTokenBucketLimiter`, Redis Cluster comparison S13, service-layer overhead S14.
 - Milestone 12: design doc (`docs/DESIGN.md`), ADRs (`docs/adr/`), runnable demo (`make demo`, `docs/DEMO.md`).
+- Milestone 13: AWS stack as code (`infra/`, CDK in Java), service image (`Dockerfile`, `app/`), deploy guide (`docs/DEPLOY.md`), cost model (`make cost`). Synthesized and unit-tested only; nothing deployed.
 - Not started: AWS deployment, S7 scale-out and S12 clock skew measurements (see docs/ALGORITHMS.md).
 
 ## Build, test, benchmark

@@ -1,0 +1,71 @@
+# Deploying to AWS (optional, costs money)
+
+Nothing in this repository has been deployed. The stack is defined as code in `infra/` and was only **synthesized and
+unit-tested** (`gradle :infra:test`, `make synth`); neither needs AWS credentials or creates a resource. A deploy
+needs your credentials and bills your account, so it is a deliberate step you take.
+
+## What it creates
+
+| Piece | Choice | Why |
+|---|---|---|
+| Network | VPC, 2 AZs, public + isolated subnets, **no NAT gateway** | A NAT gateway is the largest fixed cost; the hosts get public IPs and are reachable only through the load balancer |
+| Entry | Application Load Balancer, HTTP :80 from `allowedCidr` only | The default "open to the world" listener rule is disabled and a test asserts it stays that way |
+| Service | `instances` x EC2 (`t3.micro`, AL2023, IMDSv2 required, encrypted 8 GB disk) running the container | Smallest option that exercises the real multi-instance path |
+| Store | One single-node ElastiCache Redis (`cache.t3.micro`) in isolated subnets, reachable only from the service security group | The Lua token bucket needs one Redis; see ADR 0005 for why there is no persistence |
+| Image | ECR repository (`DESTROY` + empty on delete) | `cdk destroy` leaves nothing behind |
+| Access | SSM Session Manager role, no SSH, no key pair | |
+| `/metrics` | Answered with 404 at the load balancer | Metrics are for scrapers inside the VPC |
+| Budget | Optional AWS Budget alert (`budgetUsd`, `budgetEmail`) | A warning, not a limit: it does not stop spending |
+
+## Known limits (not hidden)
+
+- **HTTP only.** No TLS certificate or domain is configured, so keys in headers cross the internet in clear text. Use it
+  with a throwaway key, or add an ACM certificate and an HTTPS listener first.
+- Redis has no TLS or auth inside the isolated subnet, and a single node is a single point of failure: that is the case the
+  fail policies (`FAIL_OPEN`, `FAIL_CLOSED`, `LOCAL_FALLBACK`) exist for.
+- EC2 user data installs Docker and runs one container with no health supervision beyond `--restart unless-stopped`.
+- Prices are not in this repo. Look them up yourself (below).
+
+## Steps
+
+Prerequisites: an AWS account you are allowed to spend on, the AWS CLI configured, Node.js (the CDK CLI and jsii), Docker,
+Java 21.
+
+```bash
+# 1. Build the service image (needs Docker, which the development sandbox did not have)
+gradle :app:installDist
+docker build -t distlimiter .
+
+# 2. Look at what would be created, before spending anything
+make synth                       # writes infra/cdk.out/DistLimiter.template.json
+
+# 3. Deploy (this starts billing). Replace the CIDR with your own public IP.
+cd infra
+npx aws-cdk@2 bootstrap          # once per account/region
+npx aws-cdk@2 deploy -c allowedCidr=<your-ip>/32 -c budgetUsd=10 -c budgetEmail=<you@example.com>
+
+# 4. Push the image to the ECR repository from the stack output, then the instance pulls it on boot
+aws ecr get-login-password | docker login --username AWS --password-stdin <EcrRepository output host>
+docker tag distlimiter <EcrRepository output>:latest && docker push <EcrRepository output>:latest
+# the user data runs once at first boot; if the image was pushed after it, restart the instance (or run the user data via SSM)
+
+# 5. Try it
+curl -i http://<LoadBalancerDns output>/hello -H 'X-API-Key: demo'
+
+# 6. Remove everything. Do this when you are done: the ALB and two nodes bill by the hour.
+npx aws-cdk@2 destroy -c allowedCidr=<your-ip>/32
+```
+
+Order matters in step 4: the container only starts once the image exists. If the stack came up before the push, reboot the
+instance.
+
+## Cost per million decisions (M15)
+
+1. Fill `infra/prices.json` from the official AWS pricing pages (EC2, ElastiCache, Elastic Load Balancing) for your region.
+   Every value ships as `null` and `scripts/cost.py` refuses to compute while any is missing.
+2. Measure a sustained throughput against the deployed stack with the open-loop load generator.
+3. `make cost RPS=<measured decisions/s>` prints the hourly cost and the cost per million decisions.
+
+Reading the number: a stack this small is dominated by fixed hourly cost, so the figure mostly says how busy you kept it,
+not how efficient the limiter is. Data transfer and storage are not included. After `destroy`, check Cost Explorer a day later
+for anything that was not in the model.
