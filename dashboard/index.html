@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DistLimiter dashboard</title>
+<style>
+  :root {
+    color-scheme: light;
+    --surface: #ffffff; --page: #f6f6f6; --text: #191919; --muted: #666666;
+    --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
+    --allowed: #257de0; --denied: #f47230; --fail: #ec4647;
+    --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d;
+    --good-text: #006c10;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --surface: #191919; --page: #0f0f0f; --text: #efefef; --muted: #9c9c9c;
+      --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+      --allowed: #338ced; --denied: #e76624; --fail: #eb6263; --good-text: #53c556;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--page); color: var(--text); }
+  header { padding: 16px 24px 8px; }
+  h1 { font-size: 18px; margin: 0 0 4px; font-weight: 600; }
+  .sub { color: var(--muted); margin: 0; max-width: 78ch; }
+  .banner { margin: 8px 24px 0; padding: 8px 12px; border: 1px solid var(--border); border-left: 4px solid var(--warning);
+            background: var(--surface); border-radius: 4px; }
+  .bar { display: flex; gap: 12px; align-items: center; padding: 12px 24px 0; flex-wrap: wrap; }
+  select, button { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--axis); border-radius: 4px; padding: 4px 8px; }
+  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 16px; padding: 16px 24px 32px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 14px 16px; min-width: 0; }
+  .card h2 { font-size: 13px; margin: 0 0 2px; font-weight: 600; }
+  .card .why { color: var(--muted); font-size: 12px; margin: 0 0 10px; }
+  .tiles { display: flex; gap: 24px; flex-wrap: wrap; margin-bottom: 8px; }
+  .tile .v { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tile .l { color: var(--muted); font-size: 12px; }
+  .legend { display: flex; gap: 16px; font-size: 12px; margin-bottom: 4px; }
+  .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  svg { width: 100%; height: auto; display: block; overflow: visible; }
+  svg text { fill: var(--muted); font-size: 11px; font-family: inherit; }
+  .state { display: inline-flex; align-items: center; gap: 8px; font-size: 22px; font-weight: 600; padding: 4px 12px; border-radius: 4px;
+           border: 2px solid currentColor; }
+  .state.closed { color: var(--good-text); } .state.half { color: var(--serious); } .state.open { color: var(--critical); }
+  .state.none { color: var(--muted); }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 3px 8px 3px 0; border-bottom: 1px solid var(--grid); font-size: 12px; }
+  th { color: var(--muted); font-weight: 500; }
+  .tip { position: fixed; pointer-events: none; background: var(--surface); border: 1px solid var(--axis); border-radius: 4px;
+         padding: 6px 8px; font-size: 12px; display: none; z-index: 5; box-shadow: 0 2px 8px rgba(0,0,0,0.15); font-variant-numeric: tabular-nums; }
+  .err { color: var(--critical); }
+  details { padding: 0 24px 24px; } summary { cursor: pointer; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>DistLimiter dashboard</h1>
+  <p class="sub">For whoever runs a service behind the rate limiter. It answers three questions: is the limit rejecting the traffic it
+  should (and not too much), is the limiter itself healthy (store failing, breaker open), and is the decision fast enough to
+  stay out of the request's latency budget.</p>
+</header>
+<div class="banner" id="banner">Loading…</div>
+<div class="bar">
+  <label>Service <select id="target"></select></label>
+  <span id="status" class="sub"></span>
+</div>
+<main>
+  <section class="card" style="grid-column: 1 / -1">
+    <h2>Allowed vs denied, requests per second</h2>
+    <p class="why">If denied climbs while allowed sits at the limit, the limiter is doing its job. If denied is high and allowed is far below the limit, the limit may be too tight.</p>
+    <div class="tiles">
+      <div class="tile"><div class="v" id="t-allowed">–</div><div class="l">allowed / s</div></div>
+      <div class="tile"><div class="v" id="t-denied">–</div><div class="l">denied / s</div></div>
+      <div class="tile"><div class="v" id="t-share">–</div><div class="l">denied share, last 30 s</div></div>
+    </div>
+    <div class="legend"><span><i class="sw" style="background:var(--allowed)"></i>allowed</span><span><i class="sw" style="background:var(--denied)"></i>denied</span></div>
+    <svg id="rate" viewBox="0 0 900 220" role="img" aria-label="Allowed and denied requests per second over the last two minutes"></svg>
+  </section>
+
+  <section class="card">
+    <h2>Decision latency, last 30 s</h2>
+    <p class="why">Time the limiter spent deciding, per request, as a share of requests per bucket. Bars are bucket upper bounds, so a percentile is "at most" that value.</p>
+    <div class="tiles">
+      <div class="tile"><div class="v" id="t-p50">–</div><div class="l">p50 (at most)</div></div>
+      <div class="tile"><div class="v" id="t-p99">–</div><div class="l">p99 (at most)</div></div>
+    </div>
+    <svg id="hist" viewBox="0 0 440 200" role="img" aria-label="Histogram of decision latency"></svg>
+  </section>
+
+  <section class="card">
+    <h2>Circuit breaker and store</h2>
+    <p class="why">Open means the store (Redis) is failing and the fail policy is deciding instead of Redis. Every failure is a request the limiter could not count. With the fail-open policy, nothing is denied while the breaker is open: the limit is not enforced.</p>
+    <div class="tiles">
+      <div><div class="state none" id="breaker"><span>–</span></div><div class="l" style="color:var(--muted);font-size:12px;margin-top:4px">breaker state</div></div>
+      <div class="tile"><div class="v" id="t-opened">–</div><div class="l">times opened</div></div>
+      <div class="tile"><div class="v" id="t-fail">–</div><div class="l">store failures / s</div></div>
+    </div>
+    <div class="legend"><span><i class="sw" style="background:var(--fail)"></i>store failures per second</span></div>
+    <svg id="fails" viewBox="0 0 440 130" role="img" aria-label="Store failures per second over the last two minutes"></svg>
+  </section>
+
+  <section class="card" style="grid-column: 1 / -1">
+    <h2>Current numbers</h2>
+    <p class="why">The same data as the charts, as text.</p>
+    <table id="table"></table>
+  </section>
+</main>
+<div class="tip" id="tip"></div>
+
+<script>
+"use strict";
+const WINDOW = 120;          // seconds of history kept in the charts
+const HIST_WINDOW = 30;      // seconds used for the latency histogram and the denied share
+const samples = [];          // {t, m} oldest first; m = parsed metrics
+let target = null;
+
+function parse(text) {
+  const out = { counters: {}, buckets: [], sum: 0, count: 0 };
+  for (const line of text.split("\n")) {
+    if (!line || line[0] === "#") continue;
+    const m = line.match(/^([a-zA-Z_:][\w:]*)(?:\{([^}]*)\})?\s+(\S+)/);
+    if (!m) continue;
+    const [, name, labels, raw] = m, v = Number(raw);
+    if (name === "distlimiter_decision_seconds_bucket") {
+      const le = /le="([^"]+)"/.exec(labels || "")[1];
+      out.buckets.push({ le: le === "+Inf" ? Infinity : Number(le), n: v });
+    } else if (name === "distlimiter_decision_seconds_sum") out.sum = v;
+    else if (name === "distlimiter_decision_seconds_count") out.count = v;
+    else out.counters[name + (labels ? "{" + labels + "}" : "")] = v;
+  }
+  return out;
+}
+const c = (m, k) => (m.counters[k] ?? 0);
+const allowedOf = m => c(m, 'distlimiter_requests_total{decision="allowed"}');
+const deniedOf = m => c(m, 'distlimiter_requests_total{decision="denied"}');
+const failsOf = m => c(m, "distlimiter_store_failures_total");
+
+function rates(fn) {            // per-second rate between consecutive samples; counter resets give 0
+  const r = [];
+  for (let i = 1; i < samples.length; i++) {
+    const dt = (samples[i].t - samples[i - 1].t) / 1000;
+    const d = fn(samples[i].m) - fn(samples[i - 1].m);
+    r.push({ t: samples[i].t, v: dt > 0 && d >= 0 ? d / dt : 0 });
+  }
+  return r;
+}
+function ago(sec) {             // oldest sample within `sec` seconds of the newest
+  const last = samples[samples.length - 1];
+  for (const s of samples) if (last.t - s.t <= sec * 1000) return s;
+  return last;
+}
+const fmtN = v => v >= 100 ? Math.round(v).toString() : v.toFixed(1);
+const fmtS = s => s === Infinity ? "> 1 s" : s < 0.001 ? (s * 1e6).toFixed(0) + " µs" : s < 1 ? +(s * 1000).toPrecision(3) + " ms" : s + " s";
+
+function lineChart(svg, series, opts) {
+  const W = svg.viewBox.baseVal.width, H = svg.viewBox.baseVal.height, L = 40, R = 8, T = 8, B = 18;
+  const pts = series.flatMap(s => s.data);
+  const max = Math.max(1, ...pts.map(p => p.v)) * 1.1;
+  const t1 = samples.length ? samples[samples.length - 1].t : Date.now(), t0 = t1 - WINDOW * 1000;
+  const x = t => L + (t - t0) / (t1 - t0) * (W - L - R), y = v => T + (1 - v / max) * (H - T - B);
+  let g = "";
+  for (let i = 0; i <= 4; i++) {
+    const v = max * i / 4, yy = y(v);
+    g += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" stroke="var(--grid)"/><text x="${L - 6}" y="${yy + 4}" text-anchor="end">${max >= 8 ? Math.round(v) : v.toFixed(1)}</text>`;
+  }
+  g += `<text x="${L}" y="${H - 3}">−${WINDOW} s</text><text x="${W - R}" y="${H - 3}" text-anchor="end">now</text>`;
+  for (const s of series) {
+    const d = s.data.map((p, i) => (i ? "L" : "M") + x(p.t).toFixed(1) + " " + y(p.v).toFixed(1)).join(" ");
+    g += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round"/>`;
+  }
+  g += `<line class="cross" y1="${T}" y2="${H - B}" stroke="var(--axis)" style="display:none"/>`;
+  svg.innerHTML = g;
+  svg.onmousemove = e => {
+    const rect = svg.getBoundingClientRect(), px = (e.clientX - rect.left) / rect.width * W;
+    const t = t0 + (px - L) / (W - L - R) * (t1 - t0);
+    const ref = series[0].data; if (!ref.length) return;
+    let best = ref[0]; for (const p of ref) if (Math.abs(p.t - t) < Math.abs(best.t - t)) best = p;
+    const cross = svg.querySelector(".cross"); cross.setAttribute("x1", x(best.t)); cross.setAttribute("x2", x(best.t)); cross.style.display = "";
+    const tip = document.getElementById("tip");
+    tip.innerHTML = `${new Date(best.t).toLocaleTimeString()}<br>` + series.map(s => {
+      const p = s.data.find(q => q.t === best.t); return `<i class="sw" style="background:${s.color}"></i>${s.name}: ${p ? fmtN(p.v) : "–"}${opts.unit}`; }).join("<br>");
+    tip.style.display = "block"; tip.style.left = e.clientX + 14 + "px"; tip.style.top = e.clientY + 14 + "px";
+  };
+  svg.onmouseleave = () => { document.getElementById("tip").style.display = "none"; const c = svg.querySelector(".cross"); if (c) c.style.display = "none"; };
+}
+
+function histogram(svg, rows) {  // rows: [{label, share, n}]
+  const W = 440, H = 200, L = 34, B = 36, T = 8, n = rows.length, bw = (W - L) / n;
+  const max = Math.max(0.01, ...rows.map(r => r.share));
+  let g = "";
+  for (let i = 0; i <= 2; i++) {
+    const v = max * i / 2, yy = T + (1 - v / max) * (H - T - B);
+    g += `<line x1="${L}" x2="${W}" y1="${yy}" y2="${yy}" stroke="var(--grid)"/><text x="${L - 4}" y="${yy + 4}" text-anchor="end">${Math.round(v * 100)}%</text>`;
+  }
+  rows.forEach((r, i) => {
+    const h = r.share / max * (H - T - B), xx = L + i * bw + 2;
+    g += `<rect x="${xx}" y="${H - B - h}" width="${bw - 4}" height="${Math.max(h, 0)}" rx="2" fill="var(--allowed)"><title>≤ ${r.label}: ${r.n} requests (${(r.share * 100).toFixed(1)}%)</title></rect>`;
+    g += `<text x="${xx + (bw - 4) / 2}" y="${H - B + 12}" text-anchor="middle" transform="rotate(-35 ${xx + (bw - 4) / 2} ${H - B + 12})" style="font-size:10px">${r.label}</text>`;
+  });
+  g += `<line x1="${L}" x2="${W}" y1="${H - B}" y2="${H - B}" stroke="var(--axis)"/>`;
+  svg.innerHTML = g;
+}
+
+function quantile(deltas, q) {  // deltas: [{le, n}] non-cumulative; returns bucket upper bound
+  const total = deltas.reduce((a, b) => a + b.n, 0); if (!total) return null;
+  let run = 0; for (const b of deltas) { run += b.n; if (run >= q * total) return b.le; }
+  return Infinity;
+}
+
+function render() {
+  if (samples.length < 2) return;
+  const last = samples[samples.length - 1].m, a = rates(allowedOf), d = rates(deniedOf), f = rates(failsOf);
+  const keep = r => r.slice(-WINDOW);
+  lineChart(document.getElementById("rate"), [
+    { name: "allowed", color: "var(--allowed)", data: keep(a) }, { name: "denied", color: "var(--denied)", data: keep(d) }], { unit: "/s" });
+  lineChart(document.getElementById("fails"), [{ name: "store failures", color: "var(--fail)", data: keep(f) }], { unit: "/s" });
+  const al = a.at(-1).v, de = d.at(-1).v, base = ago(HIST_WINDOW).m;
+  const dA = allowedOf(last) - allowedOf(base), dD = deniedOf(last) - deniedOf(base), share = dA + dD > 0 ? dD / (dA + dD) : 0;
+  set("t-allowed", fmtN(al)); set("t-denied", fmtN(de)); set("t-share", (share * 100).toFixed(1) + "%");
+  // histogram of the last HIST_WINDOW seconds
+  const deltas = last.buckets.map((b, i) => {
+    const prevCum = base.buckets[i] ? base.buckets[i].n : 0, prevLo = i ? last.buckets[i - 1].n - (base.buckets[i - 1] ? base.buckets[i - 1].n : 0) : 0;
+    return { le: b.le, n: Math.max(0, (b.n - prevCum) - prevLo) };
+  });
+  const tot = deltas.reduce((x, y) => x + y.n, 0);
+  const first = deltas.findIndex(x => x.n > 0), lastNz = deltas.length - 1 - [...deltas].reverse().findIndex(x => x.n > 0);
+  const shown = tot ? deltas.slice(Math.max(0, first - 1), Math.min(deltas.length, lastNz + 2)) : deltas.slice(0, 6);
+  histogram(document.getElementById("hist"), shown.map(x => ({ label: x.le === Infinity ? "> 1 s" : fmtS(x.le), n: x.n, share: tot ? x.n / tot : 0 })));
+  const p50 = quantile(deltas, 0.5), p99 = quantile(deltas, 0.99);
+  set("t-p50", p50 === null ? "–" : fmtS(p50)); set("t-p99", p99 === null ? "–" : fmtS(p99));
+  // breaker
+  const el = document.getElementById("breaker"), st = last.counters["distlimiter_breaker_state"];
+  const states = { 0: ["closed", "● Closed"], 1: ["half", "◐ Half-open"], 2: ["open", "■ Open"] };
+  const [cls, txt] = st === undefined ? ["none", "– no store"] : states[st];
+  el.className = "state " + cls; el.firstChild.textContent = txt;
+  set("t-opened", st === undefined ? "–" : String(c(last, "distlimiter_breaker_opened_total")));
+  set("t-fail", st === undefined ? "–" : fmtN(f.at(-1).v));
+  // table
+  const rows = [["allowed / s", fmtN(al)], ["denied / s", fmtN(de)], ["denied share (30 s)", (share * 100).toFixed(1) + "%"],
+    ["decision p50 / p99 (at most)", (p50 === null ? "–" : fmtS(p50)) + " / " + (p99 === null ? "–" : fmtS(p99))],
+    ["breaker state", txt.slice(2)], ["breaker opened (total)", st === undefined ? "–" : c(last, "distlimiter_breaker_opened_total")],
+    ["store calls (total)", st === undefined ? "–" : c(last, "distlimiter_store_calls_total")], ["store failures (total)", st === undefined ? "–" : failsOf(last)],
+    ["limiter errors, fail-open (total)", c(last, 'distlimiter_limiter_errors_total{policy="fail_open"}')],
+    ["limiter errors, fail-closed (total)", c(last, 'distlimiter_limiter_errors_total{policy="fail_closed"}')]];
+  document.getElementById("table").innerHTML = "<tr><th>Metric</th><th>Value</th></tr>" + rows.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join("");
+}
+function set(id, v) { document.getElementById(id).textContent = v; }
+
+async function poll() {
+  try {
+    const r = await fetch("api/metrics?target=" + encodeURIComponent(target), { cache: "no-store" });
+    if (!r.ok) throw new Error(await r.text());
+    samples.push({ t: Date.now(), m: parse(await r.text()) });
+    while (samples.length > 400) samples.shift();
+    set("status", ""); document.getElementById("status").classList.remove("err");
+    render();
+  } catch (e) {
+    const s = document.getElementById("status"); s.textContent = "Cannot read metrics: " + e.message; s.classList.add("err");
+  }
+}
+async function init() {
+  const info = await (await fetch("api/info")).json();
+  document.getElementById("banner").textContent = info.label;
+  const sel = document.getElementById("target");
+  info.targets.forEach(t => { const o = document.createElement("option"); o.value = o.textContent = t; sel.appendChild(o); });
+  target = info.targets[0];
+  sel.onchange = () => { target = sel.value; samples.length = 0; };
+  poll(); setInterval(poll, 1000);
+}
+init();
+</script>
+</body>
+</html>
