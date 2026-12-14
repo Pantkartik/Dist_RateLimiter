@@ -1,7 +1,7 @@
 {
   "scenario" : "S3",
-  "git_sha" : "3df3fb5",
-  "timestamp" : "2026-12-14T09:21:59.833346081Z",
+  "git_sha" : "732c4a1",
+  "timestamp" : "2026-12-14T10:07:03.308008940Z",
   "env" : {
     "cpu" : "Intel(R) Xeon(R) Processor @ 2.30GHz",
     "cores" : 4,
@@ -24,14 +24,14 @@
     "loop" : "closed"
   },
   "metrics" : {
-    "M1_over_admission" : -3.7146102032490367E-4,
+    "M1_over_admission" : -1.948407101793134E-4,
     "admitted" : 11004,
-    "ideal_admitted" : 11008.089075999998,
-    "attempts" : 451000,
-    "measured_seconds" : 10.008089076,
-    "closed_loop_latency_p50_ms" : 10.855,
-    "closed_loop_latency_p99_ms" : 19.791,
-    "M6_redis_calls_per_req" : 1.0000022172949001
+    "ideal_admitted" : 11006.144445,
+    "attempts" : 501037,
+    "measured_seconds" : 10.006144445,
+    "closed_loop_latency_p50_ms" : 9.927,
+    "closed_loop_latency_p99_ms" : 14.727,
+    "M6_redis_calls_per_req" : 1.0000019958605852
   },
   "pass" : true,
   "run" : 3

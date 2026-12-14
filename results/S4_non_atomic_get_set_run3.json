@@ -1,7 +1,7 @@
 {
   "scenario" : "S4",
-  "git_sha" : "f35db79",
-  "timestamp" : "2026-12-14T09:36:02.545939403Z",
+  "git_sha" : "732c4a1",
+  "timestamp" : "2026-12-14T10:12:57.105376332Z",
   "env" : {
     "cpu" : "Intel(R) Xeon(R) Processor @ 2.30GHz",
     "cores" : 4,
@@ -29,15 +29,15 @@
   },
   "metrics" : {
     "offered_rps" : 5000.0,
-    "achieved_rps" : 5000.020965087907,
+    "achieved_rps" : 5000.018151315894,
     "measured_requests" : 100000,
     "error_rate" : 0.0,
-    "M4_p50_ms" : 0.119,
-    "M4_p95_ms" : 0.162,
-    "M4_p99_ms" : 0.211,
-    "M4_p999_ms" : 2.249,
-    "M4_max_ms" : 10.383,
-    "dispatch_lag_p99_ms" : 0.0,
+    "M4_p50_ms" : 0.13,
+    "M4_p95_ms" : 0.176,
+    "M4_p99_ms" : 0.47,
+    "M4_p999_ms" : 2.277,
+    "M4_max_ms" : 6.511,
+    "dispatch_lag_p99_ms" : 0.001,
     "M6_redis_calls_per_req" : 2.000016
   },
   "pass" : true,

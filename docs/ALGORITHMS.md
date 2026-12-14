@@ -64,7 +64,7 @@ fail-open/closed policy and circuit breaker (FR-6) are not implemented yet.
 
 | Behaviour | Detail |
 | --- | --- |
-| Policy | `FAIL_OPEN` admits when the store cannot answer; `FAIL_CLOSED` rejects with `retryAfterMs` = time until the next probe |
+| Policy | `FAIL_OPEN` admits when the store cannot answer; `FAIL_CLOSED` rejects with `retryAfterMs` = time until the next probe; `LOCAL_FALLBACK` (milestone 5) decides with an in-process limiter holding the same rule |
 | Opening | 5 consecutive failures by default (configurable); a delegate exception counts as a failure |
 | Open | the delegate is not called at all, so callers do not wait for timeouts and the store is not hammered |
 | Half-open | after `openDuration` (default 30 s) exactly one caller probes; success closes, failure reopens for a full period |
@@ -76,8 +76,8 @@ the raw material for the misdecision metric M13.
 
 Trade-offs and limits:
 
-- Fail-open can over-admit by the full offered rate during an outage (the in-process buckets are not used as a
-  fallback yet); fail-closed turns a Redis outage into a full outage for that rule. Which is right depends on the
+- Fail-open can over-admit by the full offered rate during an outage; `LOCAL_FALLBACK` bounds that to N times the
+  limit for N nodes (each node enforces the whole rule alone); fail-closed turns a Redis outage into a full outage for that rule. Which is right depends on the
   rule: login attempts favour closed, a read API favours open.
 - Consecutive-failure counting is simple and predictable but reacts slowly to a store that fails, say, 50% of calls;
   a failure-rate window would catch that and is not implemented.
@@ -88,3 +88,26 @@ Trade-offs and limits:
   not built yet).
 - Slow-call detection runs after the call returns, so it cannot shorten a call; the socket timeout on the Jedis pool
   does that and must be configured (the tests use 300 ms).
+
+## L1 cache and prefetch (milestone 5)
+
+`L1CachedRateLimiter` keeps a local reserve of permits per key in front of a shared `TokenSource` (the Redis Lua
+script now grants between a minimum and a maximum number of permits in one round trip). A key that misses twice
+within one reserve TTL counts as hot and fetches `batchSize` permits at a time; one-off keys fetch exactly what they
+need so nothing is stranded.
+
+| Property | Behaviour |
+| --- | --- |
+| Over-admission | Impossible from the cache: every locally admitted request spends a permit first taken from the store |
+| Under-admission | Possible: a reserve is invisible to other nodes and is discarded after `reserveTtl`. Bounded by `batchSize` per key per node per TTL; keep the batch well below the burst or one node can hoard a bucket |
+| Thundering herd | Concurrent misses for one key queue on its lock, so one fetch serves all of them |
+| Rejected hot-key traffic | A store denial ("not before X ms") is remembered, so requests for that many permits or more are rejected locally until X, keeping them off the store |
+| Memory | At most `maxKeys` tracked keys; idle keys are evicted, and if all are live the new key bypasses the cache |
+| Failures | Propagate unchanged. Compose as `L1(ResilientRateLimiter(Redis))`, not the reverse: with the breaker below the cache, cache hits cannot reset the breaker's failure streak and hide a dead store (tested) |
+
+Measured (docs/BENCHMARKS.md, S6, 5 runs, local sandbox): with 80% of traffic on one key the cache serves 99.0% of
+the hot key's requests from memory and cuts Redis calls from 1.0 to 0.21 per request; with 95% on the hot key, to
+0.06. The overall hit ratio is capped by the share of traffic that is not on a hot key (here 20% spread across 1,000
+rarely repeated keys), so the PRD's "hit above 80% and under 0.2 Redis calls per request" holds for the 95% case
+but sits exactly at its floor (0.21) for the 80% case. In the closed-loop single-key test (S2) the cached limiter
+under-admitted by 0.01%, i.e. it did not over-admit.
