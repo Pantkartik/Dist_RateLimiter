@@ -8,3 +8,4 @@ bench/.venv/
 __pycache__/
 python/.venv/
 .pytest_cache/
+infra/cdk.out/

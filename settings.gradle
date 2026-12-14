@@ -1,2 +1,2 @@
 rootProject.name = 'distlimiter'
-include 'core', 'redis', 'bench', 'spring'
+include 'core', 'redis', 'bench', 'spring', 'app', 'infra'
