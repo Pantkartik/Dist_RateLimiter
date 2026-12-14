@@ -1,0 +1,37 @@
+{
+  "scenario" : "S8",
+  "git_sha" : "55d0a20",
+  "timestamp" : "2026-12-14T10:39:54.657957750Z",
+  "env" : {
+    "cpu" : "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "cores" : 4,
+    "ram_gb" : 14,
+    "jvm" : "Ubuntu 21.0.13.1",
+    "jvm_flags" : "-Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes= -Dfile.encoding=UTF-8 -Duser.country=US -Duser.language=en -Duser.variant -XX:+UnlockDiagnosticVMOptions -XX:DisableIntrinsic=_base64_encodeBlock,_base64_decodeBlock",
+    "os" : "Linux 6.18.44-fc-v1607",
+    "redis" : "7.0.15",
+    "instance" : "local",
+    "region" : "n/a"
+  },
+  "config" : {
+    "algorithm" : "consistent_hash_n16_v64",
+    "nodes" : 16,
+    "vnodes" : 64,
+    "keys" : 200000,
+    "seed" : 1,
+    "loop" : "none",
+    "max_relative_error" : 0.1
+  },
+  "metrics" : {
+    "M10_key_movement_add" : 0.060885,
+    "M10_ideal_add" : 0.058823529411764705,
+    "M10_relative_error_add" : 0.03504500000000004,
+    "M10_key_movement_remove" : 0.06677,
+    "M10_ideal_remove" : 0.0625,
+    "M10_relative_error_remove" : 0.06831999999999994,
+    "balance_max_over_mean" : 1.22064,
+    "balance_cv" : 0.144155679735486
+  },
+  "pass" : true,
+  "run" : 3
+}

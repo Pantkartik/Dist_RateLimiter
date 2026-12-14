@@ -26,6 +26,11 @@ METRICS = [
     ("M5_throughput_rps", "M5 knee throughput (req/s)", "int"),
     ("achieved_rps", "achieved rate (req/s)", "int"),
     ("error_rate", "error rate", "pct"),
+    ("M10_key_movement_add", "M10 keys moved on node join", "pct2"),
+    ("M10_relative_error_add", "join: error vs ideal 1/(N+1)", "pct"),
+    ("M10_key_movement_remove", "M10 keys moved on node leave", "pct2"),
+    ("M10_relative_error_remove", "leave: error vs ideal 1/N", "pct"),
+    ("balance_max_over_mean", "load max / mean", "num"),
     ("M6_redis_calls_per_req", "M6 Redis calls / req", "num"),
     ("M7_l1_hit_ratio", "M7 L1 hit ratio (all requests)", "ratio"),
     ("hot_key_hit_ratio", "M7 L1 hit ratio (hot key only)", "ratio"),
@@ -50,6 +55,8 @@ def bootstrap_ci(values, rng, resamples=BOOTSTRAP_RESAMPLES, alpha=0.05):
 def fmt(value, kind):
     if kind == "pct":
         return f"{value * 100:+.2f}%"
+    if kind == "pct2":
+        return f"{value * 100:.2f}%"
     if kind == "ratio":
         return f"{value * 100:.1f}%"
     if kind == "int":
@@ -97,6 +104,7 @@ def summarise(results):
     for key, runs in sorted(groups.items()):
         row = {"runs": len(runs), "pass": all(r.get("pass", False) for r in runs), "config": runs[0]["config"],
                "steps": [r["steps"] for r in runs if "steps" in r],
+               "raw_pass": [r.get("pass", False) for r in runs],
                "env": runs[0]["env"], "git_sha": sorted({r["git_sha"] for r in runs}), "metrics": {}}
         for mid, _label, _kind in METRICS:
             vals = [r["metrics"][mid] for r in runs if mid in r["metrics"]]
@@ -113,6 +121,8 @@ def render(summary):
              "Each cell is the median over runs with a 95% bootstrap confidence interval of the median "
              f"({BOOTSTRAP_RESAMPLES:,} resamples, seed {SEED}). With fewer than 5 runs the interval is not meaningful.", ""]
     for (scenario, algo), row in summary.items():
+        if scenario.startswith("S8"):
+            continue  # rendered as one comparison table below
         cfg, env = row["config"], row["env"]
         lines += [f"## {scenario}: {algo}", "",
                   f"- runs: {row['runs']}, result: **{'PASS' if row['pass'] else 'FAIL'}**, git: {', '.join(row['git_sha'])}",
@@ -126,6 +136,34 @@ def render(summary):
                 lines.append(f"| {label} | {fmt(med, kind)} | [{fmt(lo, kind)}, {fmt(hi, kind)}] |")
         if row["steps"]:
             lines += ["", "Step profile (a run stops at the first step that breaks the SLO):", ""] + step_profile(row)
+        lines.append("")
+
+    s8 = [(algo, row) for (scenario, algo), row in summary.items() if scenario.startswith("S8")]
+    if s8:
+        any_row = s8[0][1]
+        env = any_row["env"]
+        lines += ["## S8: key movement on resharding (consistent hashing vs modulo)", "",
+                  f"- runs: {any_row['runs']} per row, keys per run: {any_row['config']['keys']:,}, "
+                  f"git: {', '.join(any_row['git_sha'])}",
+                  "- one node joins (ideal 1/(N+1) of keys move) or one node leaves (ideal 1/N); node names and the key sample "
+                  "change with every run",
+                  f"- env: {env['cpu']} ({env['cores']} cores); pure computation, Redis is not involved",
+                  "- 'runs passing' = runs where both join and leave movement are within 10% of ideal (consistent hashing) or "
+                  "where the join moves more than twice the ideal (modulo baseline)", "",
+                  "| Layout | Nodes | Vnodes | Keys moved on join (median [95% CI]) | Join error vs ideal | "
+                  "Keys moved on leave (median [95% CI]) | Leave error vs ideal | Load max/mean | Runs passing |",
+                  "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+        for algo, row in sorted(s8, key=lambda x: (x[1]["config"]["nodes"], x[1]["config"]["vnodes"])):
+            m, cfg = row["metrics"], row["config"]
+            def cell(mid, kind="pct2"):
+                med, lo, hi = m[mid]
+                return f"{fmt(med, kind)} [{fmt(lo, kind)}, {fmt(hi, kind)}]"
+            passing = sum(1 for r in row["raw_pass"] if r)
+            lines.append(f"| {'modulo' if cfg['vnodes'] == 0 else 'consistent'} | {cfg['nodes']} | "
+                         f"{cfg['vnodes'] or 'n/a'} | {cell('M10_key_movement_add')} | "
+                         f"{fmt(m['M10_relative_error_add'][0], 'pct')} | {cell('M10_key_movement_remove')} | "
+                         f"{fmt(m['M10_relative_error_remove'][0], 'pct')} | "
+                         f"{m['balance_max_over_mean'][0]:.2f} | {passing}/{row['runs']} |")
         lines.append("")
 
     by_scenario = {}
@@ -184,7 +222,11 @@ def render(summary):
               "with no think time); treat the size of the number as an upper-end demonstration of the race, not a typical rate.",
               "- M1 ideal uses T measured from just before the first request to after the last response, so it is slightly "
               "generous to the limiter (a fraction of a token at these rates).",
-              "- M2 (false rejects), M3, M4, M5 and M7 onwards are not measured yet.", ""]
+              "- S8 measures the placement function only. Resharding does not migrate bucket state: keys that move meet a "
+              "fresh bucket on their new shard, so the limit is briefly relaxed for those keys (about 1/N of them). That "
+              "cost is reasoned about in docs/ALGORITHMS.md and checked functionally in the sharding integration test, "
+              "not measured under load.",
+              "- M2 (false rejects), M3, S9, S10, and M11 to M15 are not measured yet.", ""]
     return "\n".join(lines)
 
 

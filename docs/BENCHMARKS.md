@@ -204,6 +204,31 @@ Step profile (a run stops at the first step that breaks the SLO):
 | error rate | +0.00% | [+0.00%, +0.00%] |
 | M6 Redis calls / req | 1.000 | [1.000, 1.000] |
 
+## S8: key movement on resharding (consistent hashing vs modulo)
+
+- runs: 5 per row, keys per run: 200,000, git: 55d0a20
+- one node joins (ideal 1/(N+1) of keys move) or one node leaves (ideal 1/N); node names and the key sample change with every run
+- env: Intel(R) Xeon(R) Processor @ 2.30GHz (4 cores); pure computation, Redis is not involved
+- 'runs passing' = runs where both join and leave movement are within 10% of ideal (consistent hashing) or where the join moves more than twice the ideal (modulo baseline)
+
+| Layout | Nodes | Vnodes | Keys moved on join (median [95% CI]) | Join error vs ideal | Keys moved on leave (median [95% CI]) | Leave error vs ideal | Load max/mean | Runs passing |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| modulo | 4 | n/a | 80.00% [79.87%, 80.14%] | +299.97% | 75.02% [74.88%, 75.06%] | +200.07% | 1.00 | 5/5 |
+| consistent | 4 | 16 | 15.56% [11.98%, 24.27%] | -22.21% | 29.75% [22.20%, 42.38%] | +19.02% | 1.30 | 0/5 |
+| consistent | 4 | 64 | 18.60% [16.09%, 23.46%] | -6.99% | 24.75% [21.16%, 28.70%] | -1.00% | 1.13 | 2/5 |
+| consistent | 4 | 256 | 19.79% [18.12%, 21.10%] | -1.06% | 24.87% [24.19%, 25.91%] | -0.53% | 1.07 | 5/5 |
+| consistent | 4 | 1024 | 19.69% [18.60%, 19.94%] | -1.56% | 24.57% [24.29%, 25.46%] | -1.74% | 1.03 | 5/5 |
+| modulo | 8 | n/a | 88.84% [88.74%, 88.94%] | +699.52% | 87.43% [87.41%, 87.55%] | +599.42% | 1.01 | 5/5 |
+| consistent | 8 | 16 | 11.14% [6.81%, 13.07%] | +0.24% | 13.41% [7.70%, 14.21%] | +7.30% | 1.36 | 1/5 |
+| consistent | 8 | 64 | 9.96% [9.64%, 12.05%] | -10.36% | 13.76% [13.15%, 14.88%] | +10.07% | 1.15 | 1/5 |
+| consistent | 8 | 256 | 10.63% [10.23%, 11.40%] | -4.32% | 12.03% [10.97%, 12.59%] | -3.78% | 1.10 | 4/5 |
+| consistent | 8 | 1024 | 10.84% [10.48%, 11.48%] | -2.45% | 12.28% [12.21%, 13.17%] | -1.74% | 1.05 | 5/5 |
+| modulo | 16 | n/a | 94.15% [94.10%, 94.18%] | +1500.49% | 93.77% [93.73%, 93.84%] | +1400.28% | 1.02 | 5/5 |
+| consistent | 16 | 16 | 5.17% [3.88%, 8.75%] | -12.05% | 6.00% [3.86%, 6.80%] | -3.94% | 1.54 | 0/5 |
+| consistent | 16 | 64 | 5.92% [5.29%, 6.40%] | +0.56% | 6.68% [6.31%, 7.62%] | +6.83% | 1.22 | 3/5 |
+| consistent | 16 | 256 | 5.62% [5.49%, 6.11%] | -4.49% | 5.97% [5.33%, 6.26%] | -4.45% | 1.10 | 4/5 |
+| consistent | 16 | 1024 | 5.82% [5.64%, 5.88%] | -0.99% | 6.10% [5.95%, 6.39%] | -2.40% | 1.04 | 5/5 |
+
 ## S3 summary: atomic vs non-atomic
 
 | Implementation | M1 over-admission (median) |
@@ -244,4 +269,5 @@ Step profile (a run stops at the first step that breaks the SLO):
 - Client and Redis share one machine here, so absolute numbers are not representative of a networked deployment.
 - The non-atomic baseline's over-admission depends strongly on concurrency (here 500 closed-loop clients with no think time); treat the size of the number as an upper-end demonstration of the race, not a typical rate.
 - M1 ideal uses T measured from just before the first request to after the last response, so it is slightly generous to the limiter (a fraction of a token at these rates).
-- M2 (false rejects), M3, M4, M5 and M7 onwards are not measured yet.
+- S8 measures the placement function only. Resharding does not migrate bucket state: keys that move meet a fresh bucket on their new shard, so the limit is briefly relaxed for those keys (about 1/N of them). That cost is reasoned about in docs/ALGORITHMS.md and checked functionally in the sharding integration test, not measured under load.
+- M2 (false rejects), M3, S9, S10, and M11 to M15 are not measured yet.
