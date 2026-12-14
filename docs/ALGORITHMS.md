@@ -56,3 +56,35 @@ Baselines, kept only for comparison and clearly marked in their Javadoc:
 Trade-offs: Lua serialises all decisions for a Redis shard, so a single hot key is bounded by one Redis core
 (the L1 cache in a later milestone addresses this). If Redis is unreachable, `tryAcquire` throws; the per-rule
 fail-open/closed policy and circuit breaker (FR-6) are not implemented yet.
+
+## Failure handling (milestone 4)
+
+`ResilientRateLimiter` wraps any `RateLimiter` (typically the Redis one) with a circuit breaker and a per-rule
+`FailPolicy`. It is a decorator, so each rule gets its own instance, policy and breaker.
+
+| Behaviour | Detail |
+| --- | --- |
+| Policy | `FAIL_OPEN` admits when the store cannot answer; `FAIL_CLOSED` rejects with `retryAfterMs` = time until the next probe |
+| Opening | 5 consecutive failures by default (configurable); a delegate exception counts as a failure |
+| Open | the delegate is not called at all, so callers do not wait for timeouts and the store is not hammered |
+| Half-open | after `openDuration` (default 30 s) exactly one caller probes; success closes, failure reopens for a full period |
+| Slow calls | optional `slowCallLimit`: a call slower than that counts as a failure but its decision is still used |
+| Caller bugs | invalid arguments throw `IllegalArgumentException` and never count as store failures |
+
+Fallback decisions are counted separately (`Stats.fallbackAllowed` / `fallbackDenied` / `shortCircuited`), which is
+the raw material for the misdecision metric M13.
+
+Trade-offs and limits:
+
+- Fail-open can over-admit by the full offered rate during an outage (the in-process buckets are not used as a
+  fallback yet); fail-closed turns a Redis outage into a full outage for that rule. Which is right depends on the
+  rule: login attempts favour closed, a read API favours open.
+- Consecutive-failure counting is simple and predictable but reacts slowly to a store that fails, say, 50% of calls;
+  a failure-rate window would catch that and is not implemented.
+- Under concurrency up to `failureThreshold + in-flight callers` calls can reach a failing store before the breaker
+  opens (tested); that is inherent to a non-blocking breaker.
+- Recovery time after the store returns is bounded by `openDuration` plus one probe (tested against a real
+  killed and restarted Redis, which gives a first data point for M12; the full S9/S10 benchmark runs under load are
+  not built yet).
+- Slow-call detection runs after the call returns, so it cannot shorten a call; the socket timeout on the Jedis pool
+  does that and must be configured (the tests use 300 ms).
