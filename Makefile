@@ -1,4 +1,4 @@
-.PHONY: test bench bench-all report plots gate gate-run gate-baseline clean
+.PHONY: test test-python bench bench-all report plots gate gate-run gate-baseline clean
 
 REDIS_PORT ?= 6390
 SCENARIO ?= S2
@@ -13,6 +13,11 @@ BENCH_ARGS ?=
 test:
 	gradle --no-daemon test
 	python3 -m unittest discover -s bench/analyze -p 'test_*.py'
+
+# FastAPI middleware tests (need redis-server on PATH and pip access): creates python/.venv on first use.
+test-python:
+	@[ -x python/.venv/bin/pytest ] || (python3 -m venv python/.venv && python/.venv/bin/pip install -q -r python/requirements.txt)
+	python/.venv/bin/python -m pytest python -q
 
 # make bench SCENARIO=S3 [RUNS=5 DURATION=10 CLIENTS=500] [BENCH_ARGS='--rate 8000 --warmup 5 ...']
 # S4/S5 need BENCH_ARGS only to override defaults; DURATION applies to S4 as the measured seconds.

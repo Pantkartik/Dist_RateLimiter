@@ -6,3 +6,5 @@ build/
 .jqwik-database
 bench/.venv/
 __pycache__/
+python/.venv/
+.pytest_cache/
