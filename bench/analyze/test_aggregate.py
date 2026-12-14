@@ -1,0 +1,42 @@
+import os
+import random
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(__file__))
+import aggregate  # noqa: E402
+
+
+def run(scenario, algo, eps, n=1, ok=True):
+    return {"scenario": scenario, "git_sha": "abc", "pass": ok,
+            "env": {"cpu": "x", "cores": 1, "ram_gb": 1, "jvm": "21", "redis": "7", "instance": "local", "region": "n/a"},
+            "config": {"algorithm": algo, "limit": 1, "burst": 1, "window_s": 1.0, "clients": 1, "duration_s": 1,
+                       "warmup_s": 0, "loop": "closed"},
+            "metrics": {"M1_over_admission": eps}, "run": n}
+
+
+class AggregateTest(unittest.TestCase):
+    def test_ci_contains_median_and_is_deterministic(self):
+        vals = [0.001, 0.002, 0.0015, 0.003, 0.0025]
+        lo, hi = aggregate.bootstrap_ci(vals, random.Random(1))
+        self.assertLessEqual(lo, 0.002)
+        self.assertGreaterEqual(hi, 0.002)
+        self.assertEqual((lo, hi), aggregate.bootstrap_ci(vals, random.Random(1)))
+
+    def test_single_run_ci_is_degenerate(self):
+        self.assertEqual(aggregate.bootstrap_ci([0.5], random.Random(1)), (0.5, 0.5))
+
+    def test_summary_groups_by_scenario_and_algorithm(self):
+        runs = [run("S3", "a", 10.0, i) for i in range(5)] + [run("S3", "b", 0.001, i) for i in range(5)]
+        s = aggregate.summarise(runs)
+        self.assertEqual(set(s), {("S3", "a"), ("S3", "b")})
+        self.assertEqual(s[("S3", "a")]["metrics"]["M1_over_admission"][0], 10.0)
+        self.assertIn("S3 summary", aggregate.render(s))
+
+    def test_failed_run_marks_group_failed(self):
+        s = aggregate.summarise([run("S2", "a", 0.0, 1), run("S2", "a", 0.5, 2, ok=False)])
+        self.assertFalse(s[("S2", "a")]["pass"])
+
+
+if __name__ == "__main__":
+    unittest.main()

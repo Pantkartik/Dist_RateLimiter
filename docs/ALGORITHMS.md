@@ -37,3 +37,22 @@ Notes and trade-offs:
 
 Plus unit tests for boundary behaviour, refill, burst caps, clock moving backwards, oversized
 requests, retry-after values, and a 64-thread single-key concurrency test.
+
+## Redis mode (milestone 2)
+
+`RedisTokenBucketLimiter` runs the token bucket as one Lua script (`redis/src/main/resources/lua/token_bucket.lua`):
+read, refill, consume and write happen atomically in Redis, and time comes from Redis `TIME`, so client clock
+skew cannot change decisions. It uses the same exact integer scaling as the in-process bucket and sets a TTL so
+idle keys expire (time to refill from empty plus one second). Cost: one round trip per decision (M6 = 1.0 until
+an L1 cache exists).
+
+Baselines, kept only for comparison and clearly marked in their Javadoc:
+
+| Baseline | Defect it demonstrates |
+| --- | --- |
+| `NonAtomicTokenBucketLimiter` (GET, compute, SET) | Lost updates: concurrent clients spend the same tokens, so the limit is over-admitted (S3) |
+| `NaiveFixedWindowLimiter` (INCR + PEXPIRE) | Boundary bursts up to 2x limit; key never expires if the process dies between the two commands. Not yet benchmarked (S1) |
+
+Trade-offs: Lua serialises all decisions for a Redis shard, so a single hot key is bounded by one Redis core
+(the L1 cache in a later milestone addresses this). If Redis is unreachable, `tryAcquire` throws; the per-rule
+fail-open/closed policy and circuit breaker (FR-6) are not implemented yet.

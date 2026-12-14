@@ -1,0 +1,81 @@
+package dev.distlimiter.redis;
+
+import dev.distlimiter.core.Decision;
+import dev.distlimiter.core.RateLimitConfig;
+import dev.distlimiter.core.RateLimiter;
+import redis.clients.jedis.Jedis;
+import redis.clients.jedis.JedisPool;
+import redis.clients.jedis.exceptions.JedisNoScriptException;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * Token bucket whose read-modify-write runs inside a single Redis Lua script, so concurrent
+ * clients on any number of limiter nodes cannot lose updates. One Redis round trip per decision.
+ */
+public final class RedisTokenBucketLimiter implements RateLimiter, RedisCounted {
+
+    private static final String SCRIPT = loadScript();
+
+    private final JedisPool pool;
+    private final RateLimitConfig config;
+    private final String keyPrefix;
+    private final List<String> staticArgs;
+    private final AtomicLong calls = new AtomicLong();
+    private volatile String sha;
+
+    public RedisTokenBucketLimiter(JedisPool pool, RateLimitConfig config, String keyPrefix) {
+        this.pool = Objects.requireNonNull(pool, "pool");
+        this.config = Objects.requireNonNull(config, "config");
+        this.keyPrefix = Objects.requireNonNull(keyPrefix, "keyPrefix");
+        this.staticArgs = List.of(
+                Long.toString(config.limit()),
+                Long.toString(config.window().toNanos() / 1000L),
+                Long.toString(config.burst()));
+    }
+
+    @Override
+    public Decision tryAcquire(String key, int permits) {
+        if (key == null) throw new IllegalArgumentException("key must not be null");
+        if (permits <= 0) throw new IllegalArgumentException("permits must be > 0");
+        List<String> keys = List.of(keyPrefix + key);
+        List<String> args = List.of(staticArgs.get(0), staticArgs.get(1), staticArgs.get(2), Integer.toString(permits));
+        try (Jedis jedis = pool.getResource()) {
+            calls.incrementAndGet();
+            Object res;
+            try {
+                if (sha == null) sha = jedis.scriptLoad(SCRIPT);
+                res = jedis.evalsha(sha, keys, args);
+            } catch (JedisNoScriptException e) { // Redis restarted or SCRIPT FLUSH
+                sha = jedis.scriptLoad(SCRIPT);
+                res = jedis.evalsha(sha, keys, args);
+            }
+            @SuppressWarnings("unchecked")
+            List<Long> r = (List<Long>) res;
+            return r.get(0) == 1L ? Decision.allow(r.get(1)) : Decision.deny(r.get(2));
+        }
+    }
+
+    @Override
+    public long redisCalls() {
+        return calls.get();
+    }
+
+    public RateLimitConfig config() {
+        return config;
+    }
+
+    private static String loadScript() {
+        try (InputStream in = RedisTokenBucketLimiter.class.getResourceAsStream("/lua/token_bucket.lua")) {
+            if (in == null) throw new IllegalStateException("token_bucket.lua missing from classpath");
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}

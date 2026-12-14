@@ -4,3 +4,5 @@ build/
 .idea/
 *.iml
 .jqwik-database
+bench/.venv/
+__pycache__/

@@ -5,15 +5,34 @@ from a command. See `docs/ALGORITHMS.md` for the algorithms and complexity.
 
 ## Status
 
-Milestone 1 (core algorithms): done. Redis Lua mode, baselines, benchmark harness, middleware,
-sharding, chaos tests and AWS deployment are not started.
+- Milestone 1: core in-process algorithms (done).
+- Milestone 2: Redis Lua token bucket, two baselines, benchmark harness for S2 and S3 (done).
+- Not started: local L1 cache, consistent hashing, middleware, metrics endpoint, chaos tests, CI
+  benchmark gate, AWS deployment.
 
-## Build and test
+## Build, test, benchmark
 
-Requires JDK 21 and Gradle 8.
+Requires JDK 21, Gradle 8, Python 3 and `redis-server` on PATH.
 
 ```
-make test
+make test                     # unit, property and Redis integration tests, plus analysis tests
+make bench SCENARIO=S3        # 5 runs x 10 s, raw JSON into results/
+make bench-all                # S2 and S3
+make report                   # results/*.json -> docs/BENCHMARKS.md (median, 95% bootstrap CI)
 ```
 
-This runs unit and property tests (jqwik) and enforces 80% line coverage on the algorithm package.
+Integration tests and `make bench` start a throwaway `redis-server`. Set `DISTLIMITER_REDIS=host:port`
+(tests) or `REDIS=host:port` (bench) to use an existing instance. Docker/Testcontainers is not used yet;
+the PRD asks for it, and it can replace the local-process fixture without changing the tests.
+
+## Layout
+
+```
+core/    algorithms and the RateLimiter interface
+redis/   Lua token bucket + baselines (naive INCR/EXPIRE, non-atomic GET/SET)
+bench/   scenario runner (Java) and analysis (Python, bench/analyze)
+results/ raw per-run JSON, committed
+docs/    ALGORITHMS.md, BENCHMARKS.md
+```
+
+See `docs/ALGORITHMS.md` for the algorithms and `docs/BENCHMARKS.md` for measured results.

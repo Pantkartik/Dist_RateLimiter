@@ -6,6 +6,12 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7
+        ports: ['6379:6379']
+    env:
+      DISTLIMITER_REDIS: localhost:6379
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -17,7 +23,7 @@ jobs:
       - name: Test
         run: |
           for attempt in 1 2 3; do
-            gradle --no-daemon test && exit 0
+            make test && exit 0
             echo "attempt $attempt failed; retrying in $((attempt * 20))s"
             sleep $((attempt * 20))
           done
