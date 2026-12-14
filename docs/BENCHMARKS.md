@@ -16,6 +16,16 @@ Bars and lines are medians; dots are the individual runs. Redraw with `make plot
 ![s8_key_movement.svg](img/s8_key_movement.svg)
 ![s9_chaos.svg](img/s9_chaos.svg)
 
+## M2: lua_token_bucket
+
+- runs: 5, result: **PASS**, git: 6b46af6
+- config: limit=100, burst=10, window_s=1.0, loop=paced_single_client, load_fraction=0.9, duration_s=10.0
+- env: Intel(R) Xeon(R) Processor @ 2.30GHz (4 cores, 14 GB), JVM Ubuntu 21.0.13.1, Redis 7.0.15, instance local, region n/a
+
+| Metric | Median | 95% CI |
+| --- | --- | --- |
+| M2 false-reject rate | 0.000% | [0.000%, 0.000%] |
+
 ## S10: raw_lua
 
 - runs: 5, result: **PASS**, git: 249e775
@@ -98,6 +108,27 @@ Bars and lines are medians; dots are the individual runs. Redraw with `make plot
 | M4 p99 after fault removed (ms) | 0.843 | [0.627, 0.915] |
 | breaker opened after (ms) | 207.000 | [202.000, 219.000] |
 | M12 time to recover (ms) | 2,249 | [2,249, 2,499] |
+
+## S11: lua_token_bucket
+
+- runs: 5, result: **PASS**, git: 6b46af6
+- config: limit=2, burst=2, window_s=1.0, new_limit=4, loop=open, rate=5000.0, keys=1000
+- env: Intel(R) Xeon(R) Processor @ 2.30GHz (4 cores, 14 GB), JVM Ubuntu 21.0.13.1, Redis 7.0.15, instance local, region n/a
+
+| Metric | Median | 95% CI |
+| --- | --- | --- |
+| M11 availability during fault | 100.000% | [100.000%, 100.000%] |
+| share of requests allowed during fault | 74.6% | [74.3%, 74.8%] |
+| M13 over-admissions during fault | 11,678 | [11,582, 11,683] |
+| M13 false rejects during fault | 889 | [857, 918] |
+| misdecision rate before fault (noise floor) | 0.050% | [0.013%, 0.053%] |
+| M4 p50 during fault (ms) | 0.064 | [0.056, 0.065] |
+| M4 p99 during fault (ms) | 0.231 | [0.143, 0.927] |
+| M4 p99.9 during fault (ms) | 2.623 | [0.855, 9.151] |
+| M4 p99 before fault (ms) | 0.333 | [0.159, 0.647] |
+| M4 p99 after fault removed (ms) | 0.679 | [0.243, 1.119] |
+| M12 time to recover (ms) | 249 | [249, 1,749] |
+| share allowed before the rule change | 38.8% | [38.8%, 38.9%] |
 
 ## S2: l1_lua_token_bucket
 
@@ -462,6 +493,33 @@ Step profile (a run stops at the first step that breaks the SLO):
 | resilient_fail_open | 100.000% | 100.0% | 24,533 | 0 | 0.013 | 0.033 | 6 | 1,987 | 0.032% | 5/5 |
 | resilient_local_fallback | 100.000% | 40.6% | 4,109 | 3,362 | 0.014 | 0.062 | 6 | 1,987 | 0.030% | 5/5 |
 
+## S1 summary: boundary burst (M3)
+
+- deterministic replay on a manual clock, limit 100 per 1 s, 20 windows; no Redis, no wall-clock timing, so there is one run per row
+- M3 = most requests admitted inside any one-window interval, divided by the limit; 1.0 is the promise of the rule
+- three adversarial schedules: requests either side of each window boundary, a second burst one window minus 1 ms after the first, and constant demand of 3x the limit. The ratio is the largest of the three
+- 'burst = limit' rows are informational (a bucket that can hold the whole limit can admit its capacity plus one window of refill, about 2.0); the pass criteria apply to the fixed-window baseline (must show about 2.0) and to the others at the bounds in the table
+
+| Algorithm | Burst | M3 | Boundary | Refill | Saturated | Bound | Result |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| fixed_window | 100 | 2.000 | 2.000 | 2.000 | 1.010 | 1.8 to 2.05 | PASS |
+| leaky_bucket_burst_eq_limit | 100 | 1.990 | 1.000 | 1.990 | 1.990 | 0 to 2.05 | PASS |
+| leaky_bucket_burst_tenth | 10 | 1.090 | 0.100 | 0.200 | 1.090 | 0 to 1.1 | PASS |
+| sliding_counter | 100 | 1.490 | 1.000 | 1.490 | 1.010 | 0 to 1.55 | PASS |
+| sliding_log | 100 | 1.000 | 1.000 | 1.000 | 1.000 | 0 to 1.1 | PASS |
+| token_bucket_burst_eq_limit | 100 | 1.990 | 1.000 | 1.990 | 1.990 | 0 to 2.05 | PASS |
+| token_bucket_burst_tenth | 10 | 1.090 | 0.100 | 0.200 | 1.090 | 0 to 1.1 | PASS |
+
+## M14 summary: memory per key
+
+- 100,000 keys per run, key names about 8 bytes (MEMORY USAGE includes the key name), budget 100 B for the Lua token bucket
+- `used_memory` deltas are shown for completeness but vary between runs (allocator reuse of freed blocks), so MEMORY USAGE is the figure to use
+
+| Implementation | MEMORY USAGE (B/key) | used_memory delta (B/key, median [95% CI]) | Runs passing |
+| --- | --- | --- | --- |
+| lua_token_bucket | 88.0 | 79.7 [64.5, 84.3] | 5/5 |
+| naive_incr_fixed_window | 56.0 | 14.5 [9.6, 29.0] | 5/5 |
+
 ## Limitations
 
 - \* Closed-loop latency (S2/S3 only) suffers coordinated omission and is for information only. S4 and S5 are open loop: latency is measured from each request's intended send time.
@@ -479,4 +537,6 @@ Step profile (a run stops at the first step that breaks the SLO):
 - For S9 the connection pool validates connections on borrow; without that, every probe after a crash spends one dead pooled connection and fails, which stretches recovery by one open period per stale connection. That is a pool setting rather than something the limiter can fix.
 - S10: slow calls are only counted when they complete, so the breaker opens roughly one injected latency after the fault starts. Requests dispatched meanwhile wait on the slow store, which is what the p99 and p99.9 columns show; the p50 shows what the rest of the fault window looks like. During that window the limiter still returns the store's real answer, so the allowed share under fail-open/fail-closed is a few percent away from 100%/0%.
 - The chaos rule (2 requests/s per key) is tight on purpose so that fail-open over-admission is visible; it makes the allowed share and misdecision counts specific to this rule, not general. The load generator uses platform threads in these scenarios, as Jedis pins virtual threads during socket I/O.
-- M2 (false rejects under normal load), M3, and M14 to M15 are not measured yet.
+- M2: one paced client at 90% of the limit on one connection, two keys in turn. It checks that the limiter never rejects a request the rule allows when nothing races; it says nothing about false rejects under 500 concurrent clients (S2 reports that as a small under-admission in M1).
+- S11 changes the limit (2 to 4 per second per key) with `reconfigure`; the shadow limiter keeps the old rule, so its misdecision counts in the raw files are the rule change, not errors. Changing the window is refused, because stored tokens are scaled by it.
+- M15 (cost) is not measured: it needs a deployed instance (see docs/DEPLOY.md when present). S7 (scale-out) and S12 (clock skew) are not measured; reasons in docs/ALGORITHMS.md.

@@ -62,6 +62,14 @@ class GateTest(unittest.TestCase):
         fails, _ = self.check(base, fresh)
         self.assertEqual(len(fails), 2)
 
+    def test_burst_ratio_and_memory_per_key_regressions_are_caught(self):
+        base = [run("S1", "token_bucket_burst_tenth", {"M3_burst_ratio": 1.09}),
+                run("M14", "lua_token_bucket", {"M14_bytes_per_key_memory_usage": 88.0})]
+        self.assertEqual(self.check(base, base)[0], [])
+        fails, _ = self.check(base, [run("S1", "token_bucket_burst_tenth", {"M3_burst_ratio": 1.5}),
+                                     run("M14", "lua_token_bucket", {"M14_bytes_per_key_memory_usage": 120.0})])
+        self.assertEqual(len(fails), 2)
+
     def test_unknown_group_is_a_note_not_a_failure(self):
         fails, notes = self.check([run("S4", "a", {"M4_p99_ms": 1.0})], [run("S4", "b", {"M4_p99_ms": 1.0})])
         self.assertEqual(fails, [])

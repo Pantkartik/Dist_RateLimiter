@@ -47,6 +47,32 @@ class RedisLimiterIntegrationTest {
     }
 
     @Test
+    void reconfigureChangesTheRuleForExistingBucketsWithoutResettingThem() {
+        var l = lua(1, 5);
+        for (int i = 0; i < 5; i++) assertTrue(l.tryAcquire("k").allowed());
+        assertFalse(l.tryAcquire("k").allowed(), "bucket drained under the old rule");
+
+        l.reconfigure(new RateLimitConfig(1, Duration.ofSeconds(1), 50)); // bigger burst: not refilled instantly
+        assertFalse(l.tryAcquire("k").allowed(), "existing bucket keeps its (empty) tokens");
+        assertTrue(l.tryAcquire("fresh").allowed());
+        int fresh = 1;
+        for (int i = 0; i < 100; i++) if (l.tryAcquire("fresh").allowed()) fresh++;
+        assertEquals(50, fresh, "a new bucket follows the new burst");
+
+        l.reconfigure(new RateLimitConfig(1, Duration.ofSeconds(1), 3)); // smaller burst trims a fuller bucket
+        int trimmed = 0;
+        for (int i = 0; i < 100; i++) if (l.tryAcquire("fresh2").allowed()) trimmed++;
+        assertEquals(3, trimmed);
+    }
+
+    @Test
+    void reconfigureRejectsAWindowChange() {
+        var l = lua(1, 5);
+        assertThrows(IllegalArgumentException.class, () -> l.reconfigure(new RateLimitConfig(1, Duration.ofSeconds(2), 5)));
+        assertThrows(NullPointerException.class, () -> l.reconfigure(null));
+    }
+
+    @Test
     void refillsOverRealTime() throws Exception {
         var l = lua(20, 2); // 20 tokens/s => 1 token per 50 ms
         assertTrue(l.tryAcquire("k").allowed());

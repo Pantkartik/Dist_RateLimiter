@@ -105,5 +105,20 @@ class ChaosReportTest(unittest.TestCase):
         self.assertIn("S9 summary", text)
 
 
+class NewScenarioReportTest(unittest.TestCase):
+    def test_s1_and_m14_tables_render(self):
+        s1 = run("S1", "fixed_window", 0.0)
+        s1["config"].update({"burst": 100, "limit": 100, "windows": 20, "window_s": 1.0, "min_ratio_to_pass": 1.8, "max_ratio_to_pass": 2.05})
+        s1["metrics"] = {"M3_burst_ratio": 2.0, "M3_burst_ratio_boundary": 2.0, "M3_burst_ratio_refill": 2.0, "M3_burst_ratio_saturated": 1.01}
+        m14 = run("M14", "lua_token_bucket", 0.0)
+        m14["config"].update({"keys": 1000, "key_name_bytes_avg": 8, "budget_bytes": 100})
+        m14["metrics"] = {"M14_bytes_per_key_memory_usage": 88.0, "M14_bytes_per_key_used_memory_delta": 80.0}
+        text = aggregate.render(aggregate.summarise([s1, m14]))
+        self.assertIn("## S1 summary", text)
+        self.assertIn("| fixed_window | 100 | 2.000 | 2.000 | 2.000 | 1.010 |", text)
+        self.assertIn("## M14 summary", text)
+        self.assertIn("| lua_token_bucket | 88.0 |", text)
+
+
 if __name__ == "__main__":
     unittest.main()

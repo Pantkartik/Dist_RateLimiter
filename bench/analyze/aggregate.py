@@ -48,6 +48,11 @@ METRICS = [
     ("M4_p99_ms_recovery", "M4 p99 after fault removed (ms)", "num"),
     ("breaker_open_after_ms", "breaker opened after (ms)", "num"),
     ("M12_mttr_ms", "M12 time to recover (ms)", "int"),
+    ("M3_burst_ratio", "M3 burst ratio (max admitted in any window / limit)", "num"),
+    ("M2_false_reject_rate", "M2 false-reject rate", "pct3"),
+    ("M14_bytes_per_key_memory_usage", "M14 bytes per key (MEMORY USAGE)", "num"),
+    ("M14_bytes_per_key_used_memory_delta", "M14 bytes per key (used_memory delta, noisy)", "num"),
+    ("allowed_rate_baseline", "share allowed before the rule change", "ratio"),
     ("admitted", "admitted", "int"),
     ("ideal_admitted", "ideal admitted", "int"),
 ]
@@ -124,6 +129,7 @@ def summarise(results):
     for key, runs in sorted(groups.items()):
         row = {"runs": len(runs), "pass": all(r.get("pass", False) for r in runs), "config": runs[0]["config"],
                "steps": [r["steps"] for r in runs if "steps" in r],
+               "raw_metrics": [r["metrics"] for r in runs],
                "raw_pass": [r.get("pass", False) for r in runs],
                "env": runs[0]["env"], "git_sha": sorted({r["git_sha"] for r in runs}), "metrics": {}}
         for mid, _label, _kind in METRICS:
@@ -147,8 +153,8 @@ def render(summary, charts=()):
         lines += ["## Charts", "", "Bars and lines are medians; dots are the individual runs. Redraw with `make plots`.", ""]
         lines += [f"![{name}](img/{name})" for name in charts] + [""]
     for (scenario, algo), row in summary.items():
-        if scenario.startswith("S8"):
-            continue  # rendered as one comparison table below
+        if scenario.startswith("S8") or scenario in ("S1", "M14"):
+            continue  # rendered as comparison tables below
         cfg, env = row["config"], row["env"]
         lines += [f"## {scenario}: {algo}", "",
                   f"- runs: {row['runs']}, result: **{'PASS' if row['pass'] else 'FAIL'}**, git: {', '.join(row['git_sha'])}",
@@ -255,6 +261,40 @@ def render(summary, charts=()):
                          f"{med('M4_p50_ms_fault')} | {med('M4_p99_ms_fault')} | {med('breaker_open_after_ms', 'int')} | "
                          f"{med('M12_mttr_ms', 'int')} | {med('misdecision_rate_baseline', 'pct3')} | {passing}/{row['runs']} |")
         lines.append("")
+    s1 = {algo: row for (sc, algo), row in summary.items() if sc == "S1"}
+    if s1:
+        cfg = next(iter(s1.values()))["config"]
+        lines += ["## S1 summary: boundary burst (M3)", "",
+                  f"- deterministic replay on a manual clock, limit {cfg['limit']} per {cfg['window_s']:g} s, {cfg['windows']} windows; "
+                  "no Redis, no wall-clock timing, so there is one run per row",
+                  "- M3 = most requests admitted inside any one-window interval, divided by the limit; 1.0 is the promise of the rule",
+                  "- three adversarial schedules: requests either side of each window boundary, a second burst one window minus 1 ms "
+                  "after the first, and constant demand of 3x the limit. The ratio is the largest of the three",
+                  "- 'burst = limit' rows are informational (a bucket that can hold the whole limit can admit its capacity plus one "
+                  "window of refill, about 2.0); the pass criteria apply to the fixed-window baseline (must show about 2.0) and to "
+                  "the others at the bounds in the table", "",
+                  "| Algorithm | Burst | M3 | Boundary | Refill | Saturated | Bound | Result |",
+                  "| --- | --- | --- | --- | --- | --- | --- | --- |"]
+        for algo, row in s1.items():
+            m, c = row["metrics"], row["config"]
+            lines.append(f"| {algo} | {c['burst']} | {m['M3_burst_ratio'][0]:.3f} | {row['raw_metrics'][0]['M3_burst_ratio_boundary']:.3f} | "
+                         f"{row['raw_metrics'][0]['M3_burst_ratio_refill']:.3f} | {row['raw_metrics'][0]['M3_burst_ratio_saturated']:.3f} | "
+                         f"{c['min_ratio_to_pass'] or 0:g} to {c['max_ratio_to_pass']:g} | {'PASS' if row['pass'] else 'FAIL'} |")
+        lines.append("")
+    m14 = {algo: row for (sc, algo), row in summary.items() if sc == "M14"}
+    if m14:
+        cfg = next(iter(m14.values()))["config"]
+        lines += ["## M14 summary: memory per key", "",
+                  f"- {cfg['keys']:,} keys per run, key names about {cfg['key_name_bytes_avg']} bytes (MEMORY USAGE includes the key name), "
+                  f"budget {cfg['budget_bytes']:g} B for the Lua token bucket",
+                  "- `used_memory` deltas are shown for completeness but vary between runs (allocator reuse of freed blocks), so MEMORY USAGE is the figure to use", "",
+                  "| Implementation | MEMORY USAGE (B/key) | used_memory delta (B/key, median [95% CI]) | Runs passing |", "| --- | --- | --- | --- |"]
+        for algo, row in m14.items():
+            m = row["metrics"]
+            d = m["M14_bytes_per_key_used_memory_delta"]
+            lines.append(f"| {algo} | {m['M14_bytes_per_key_memory_usage'][0]:.1f} | {d[0]:.1f} [{d[1]:.1f}, {d[2]:.1f}] | "
+                         f"{sum(1 for r in row['raw_pass'] if r)}/{row['runs']} |")
+        lines.append("")
     lines += ["## Limitations", "",
               "- \\* Closed-loop latency (S2/S3 only) suffers coordinated omission and is for information only. "
               "S4 and S5 are open loop: latency is measured from each request's intended send time.",
@@ -301,7 +341,14 @@ def render(summary, charts=()):
               "- The chaos rule (2 requests/s per key) is tight on purpose so that fail-open over-admission is visible; "
               "it makes the allowed share and misdecision counts specific to this rule, not general. The load generator "
               "uses platform threads in these scenarios, as Jedis pins virtual threads during socket I/O.",
-              "- M2 (false rejects under normal load), M3, and M14 to M15 are not measured yet.", ""]
+              "- M2: one paced client at 90% of the limit on one connection, two keys in turn. It checks that the limiter never "
+              "rejects a request the rule allows when nothing races; it says nothing about false rejects under 500 concurrent "
+              "clients (S2 reports that as a small under-admission in M1).",
+              "- S11 changes the limit (2 to 4 per second per key) with `reconfigure`; the shadow limiter keeps the old rule, so "
+              "its misdecision counts in the raw files are the rule change, not errors. Changing the window is refused, because "
+              "stored tokens are scaled by it.",
+              "- M15 (cost) is not measured: it needs a deployed instance (see docs/DEPLOY.md when present). S7 (scale-out) and "
+              "S12 (clock skew) are not measured; reasons in docs/ALGORITHMS.md.", ""]
     return "\n".join(lines)
 
 

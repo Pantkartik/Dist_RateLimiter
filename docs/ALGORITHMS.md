@@ -170,3 +170,33 @@ the noise floor of that comparison (0.03% to 0.09%).
 - Failure modes found while building this: a crashed server leaves every idle pooled connection dead, so each probe
   fails until the pool is flushed (fixed in the benchmark by validating on borrow); and Jedis pins virtual threads
   during socket I/O, so a slow store can throttle a virtual-thread caller itself.
+
+## Remaining metrics (milestone 10)
+
+Measured (docs/BENCHMARKS.md, raw files in `results/`):
+
+- **S1 / M3 boundary burst.** Deterministic replay on a manual clock, three adversarial schedules. The fixed window
+  admits 2.0x the limit across a boundary, as the PRD says. The sliding log stays at 1.0. A bucket (token or leaky) can
+  admit its capacity plus one window of refill, so with burst = limit it reaches 1.99 and with burst = limit/10 it
+  stays at 1.09: the PRD's "token bucket M3 <= 1.1" holds only when the burst is a small fraction of the limit, which
+  is a configuration choice, not a property of the algorithm. The sliding counter is an approximation and reached 1.49
+  on the refill schedule; that is an observed bound on these schedules, not a proven one.
+- **M2 false rejects.** One paced client at 90% of the limit: 0 rejections in 9,000 requests (5 runs). This is the
+  no-race case only; false rejects under heavy concurrency show up as under-admission in S2's M1 (about -0.03% to -0.05%).
+- **M14 memory per key.** The Lua token bucket uses 88 B per key by MEMORY USAGE with an 8-byte key name (the PRD's
+  budget is about 100 B). It is two hash fields and a TTL; longer key names add their length. The naive INCR baseline
+  uses 56 B per key. `used_memory` deltas disagree with these (allocator reuse) and are shown only for completeness.
+- **S11 rule hot-reload.** `RedisTokenBucketLimiter.reconfigure` swaps the limit and burst under open-loop load:
+  zero failed requests in any phase, and the allowed share moves from 38.8% to 74.6% (the new rule would allow about
+  80%; burst and arrival randomness account for the gap, within the 10-point tolerance of the pass criterion). Existing
+  buckets keep their tokens; a smaller burst trims a fuller bucket on its next use. Changing the window is refused,
+  because stored tokens are scaled by it.
+
+Not measured, and why:
+
+- **S12 clock skew.** The Lua script receives no client timestamp (five arguments, time from Redis `TIME`), so skew
+  between clients cannot change a decision. `ClockSkewByConstructionTest` fails if that stops being true. It is
+  argued from the code, not measured: the sandbox cannot give two JVMs different clocks.
+- **S7 scale-out / M9.** Scaling efficiency from 1, 2 and 4 limiter nodes needs hosts that do not share CPU with the
+  load generator and with Redis. This sandbox has 4 cores for all of them, so a 4-node run would measure CPU
+  contention, not the limiter. The S5 knee (40,000 req/s) is for one client process.

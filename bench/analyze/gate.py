@@ -35,6 +35,9 @@ RULES = {
     "M11_availability_fault": ("higher", 0.0, 0.01),
     "allowed_rate_fault": ("near", 0.0, 0.05),
     "M12_mttr_ms": ("lower", 1.0, 1500.0),
+    "M3_burst_ratio": ("lower", 0.0, 0.02),                 # deterministic: any rise means an algorithm changed
+    "M14_bytes_per_key_memory_usage": ("lower", 0.0, 8.0),  # MEMORY USAGE is stable for a given Redis version
+    "M2_false_reject_rate": ("lower_abs", 0.0, 0.005),
 }
 # Metrics for which a baseline of "never happened" (-1) is not comparable.
 SENTINEL = {"M12_mttr_ms"}
@@ -71,7 +74,7 @@ def regressed(metric, fresh, base):
     slack = max(rel * abs(base), absol)
     if kind == "lower_abs":
         # Correctness bound rather than a comparison: a negative baseline (under-admission) is fine, a positive
-        # excess over ideal is not.
+        # excess over ideal (or a false-reject rate over its budget) is not.
         return f"{fresh:+.4f} exceeds the {absol:+.4f} bound" if fresh > absol else None
     if kind == "lower" and fresh > base + slack:
         return f"{fresh:.4g} > baseline {base:.4g} + slack {slack:.4g}"
