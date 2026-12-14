@@ -1,0 +1,15 @@
+plugins {
+    id 'application'
+}
+
+repositories { mavenCentral() }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+dependencies {
+    implementation project(':redis')
+    implementation 'org.hdrhistogram:HdrHistogram:2.2.2'
+    implementation 'com.fasterxml.jackson.core:jackson-databind:2.17.2'
+}
+
+application { mainClass = 'dev.distlimiter.bench.BenchMain' }

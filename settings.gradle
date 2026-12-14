@@ -1,2 +1,2 @@
 rootProject.name = 'distlimiter'
-include 'core'
+include 'core', 'redis', 'bench'
