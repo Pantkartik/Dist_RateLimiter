@@ -25,7 +25,7 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 
 /**
- * Wires the limiter, filter and metrics endpoint. With {@code distlimiter.redis.host} set, decisions come from the
+ * Wires the limiter, filter and metrics endpoint. With {@code distlimiter.store.host} set, decisions come from the
  * shared Redis token bucket behind the circuit breaker; without it, each process limits on its own.
  */
 @AutoConfiguration
@@ -40,9 +40,9 @@ public class DistLimiterAutoConfiguration {
 
     @Bean(destroyMethod = "close")
     @ConditionalOnMissingBean
-    @ConditionalOnProperty(prefix = "distlimiter.redis", name = "host")
+    @ConditionalOnProperty(prefix = "distlimiter.store", name = "host")
     public JedisPool distLimiterJedisPool(DistLimiterProperties p) {
-        var r = p.getRedis();
+        var r = p.getStore();
         JedisPoolConfig pc = new JedisPoolConfig();
         pc.setMaxTotal(r.getMaxConnections());
         pc.setMaxIdle(r.getMaxConnections());

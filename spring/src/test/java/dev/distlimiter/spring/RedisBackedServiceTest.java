@@ -21,7 +21,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(classes = TestApp.class, properties = {
         "distlimiter.limit=1", "distlimiter.window=10s", "distlimiter.burst=2",
         "distlimiter.fail-policy=FAIL_OPEN", "distlimiter.breaker-threshold=2", "distlimiter.breaker-open=30s",
-        "distlimiter.redis.timeout=300ms"})
+        "distlimiter.store.timeout=300ms"})
 @AutoConfigureMockMvc
 class RedisBackedServiceTest {
 
@@ -30,8 +30,8 @@ class RedisBackedServiceTest {
 
     @DynamicPropertySource
     static void redis(DynamicPropertyRegistry r) {
-        r.add("distlimiter.redis.host", () -> "127.0.0.1");
-        r.add("distlimiter.redis.port", () -> PORT);
+        r.add("distlimiter.store.host", () -> "127.0.0.1");
+        r.add("distlimiter.store.port", () -> PORT);
     }
 
     @Autowired MockMvc mvc;

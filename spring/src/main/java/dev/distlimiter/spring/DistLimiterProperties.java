@@ -25,10 +25,10 @@ public class DistLimiterProperties {
     private String metricsPath = "/metrics";
     private boolean metricsEnabled = true;
     private List<String> excludePaths = new ArrayList<>();
-    private final Redis redis = new Redis();
+    private final Store store = new Store();
 
-    public static class Redis {
-        /** Unset means no Redis: limits are enforced per process only. */
+    public static class Store {
+        /** The Redis server. Unset means no Redis: limits are enforced per process only. */
         private String host;
         private int port = 6379;
         private Duration timeout = Duration.ofMillis(200);
@@ -68,5 +68,5 @@ public class DistLimiterProperties {
     public void setMetricsEnabled(boolean metricsEnabled) { this.metricsEnabled = metricsEnabled; }
     public List<String> getExcludePaths() { return excludePaths; }
     public void setExcludePaths(List<String> excludePaths) { this.excludePaths = excludePaths; }
-    public Redis getRedis() { return redis; }
+    public Store getStore() { return store; }
 }

@@ -14,7 +14,7 @@ distlimiter.window=1s
 distlimiter.burst=200             # bucket capacity, default = limit
 distlimiter.key-header=X-API-Key  # bucket key; falls back to the TCP peer address
 distlimiter.exclude-paths=/health
-distlimiter.redis.host=localhost  # unset = each process limits on its own
+distlimiter.store.host=localhost  # unset = each process limits on its own
 distlimiter.fail-policy=FAIL_OPEN # FAIL_OPEN | FAIL_CLOSED | LOCAL_FALLBACK, used while Redis is unavailable
 distlimiter.breaker-threshold=5
 distlimiter.breaker-open=30s
@@ -22,7 +22,7 @@ distlimiter.slow-call=100ms       # a slower Redis call counts as a failure
 distlimiter.metrics-path=/metrics
 ```
 
-With `distlimiter.redis.host` set, decisions come from the shared Lua token bucket behind the circuit breaker
+With `distlimiter.store.host` set, decisions come from the shared Lua token bucket behind the circuit breaker
 (`ResilientRateLimiter`); the pool never waits longer than one store timeout for a connection. Define your own
 `RateLimiter`, `KeyResolver` or `RateLimitFilter` bean to replace any part.
 
