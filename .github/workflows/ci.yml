@@ -31,3 +31,33 @@ jobs:
             sleep $((attempt * 20))
           done
           exit 1
+
+  # Reduced benchmark sample compared with bench/baseline.json (see `make gate-run`). Timing tolerances are loose because
+  # a shared runner is slower than the machine that wrote the baseline; correctness metrics are tight.
+  bench-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install redis-server
+        run: sudo apt-get update && sudo apt-get install -y redis-server && sudo systemctl stop redis-server || true
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Run reduced benchmarks
+        run: |
+          for attempt in 1 2 3; do
+            make gate-run && exit 0
+            echo "attempt $attempt failed; retrying in $((attempt * 20))s"
+            sleep $((attempt * 20))
+          done
+          exit 1
+      - name: Compare with baseline
+        run: make gate
+      - name: Keep raw results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-results
+          path: /tmp/distlimiter-gate

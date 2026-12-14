@@ -1,4 +1,4 @@
-.PHONY: test bench bench-all report clean
+.PHONY: test bench bench-all report plots gate gate-run gate-baseline clean
 
 REDIS_PORT ?= 6390
 SCENARIO ?= S2
@@ -38,6 +38,28 @@ bench-all:
 
 report:
 	python3 bench/analyze/aggregate.py --results $(RESULTS) --out docs/BENCHMARKS.md
+
+# Charts (docs/img/*.svg) from results/. Needs matplotlib: python3 -m venv bench/.venv && bench/.venv/bin/pip install -r bench/analyze/requirements-plots.txt
+PYTHON_PLOTS ?= $(if $(wildcard bench/.venv/bin/python),bench/.venv/bin/python,python3)
+plots:
+	$(PYTHON_PLOTS) bench/analyze/plots.py --results $(RESULTS) --out docs/img
+
+# Regression gate. `gate-run` takes a quick, reduced sample (a few minutes) into GATE_RESULTS and `gate` compares it with
+# bench/baseline.json; the baseline holds medians of the committed full runs. `gate-baseline` rewrites the baseline from
+# results/ (do this only after an intended change, and say why in the commit).
+GATE_RESULTS ?= /tmp/distlimiter-gate
+gate-run:
+	rm -rf $(GATE_RESULTS)
+	$(MAKE) bench SCENARIO=S3 RUNS=3 DURATION=5 RESULTS=$(GATE_RESULTS)
+	$(MAKE) bench SCENARIO=S4 RUNS=3 DURATION=10 BENCH_ARGS='--warmup 3' RESULTS=$(GATE_RESULTS)
+	$(MAKE) bench SCENARIO=S6 RUNS=3 DURATION=10 BENCH_ARGS='--warmup 3' RESULTS=$(GATE_RESULTS)
+	$(MAKE) bench SCENARIO=S8 RUNS=3 RESULTS=$(GATE_RESULTS)
+
+gate:
+	python3 bench/analyze/gate.py --results $(GATE_RESULTS) --baseline bench/baseline.json
+
+gate-baseline:
+	python3 bench/analyze/gate.py --results $(RESULTS) --baseline bench/baseline.json --update-baseline
 
 clean:
 	gradle --no-daemon clean
