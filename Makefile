@@ -1,4 +1,4 @@
-.PHONY: test test-python demo synth cost bench bench-all report plots gate gate-run gate-baseline clean
+.PHONY: test test-python demo dashboard-demo synth cost bench bench-all report plots gate gate-run gate-baseline clean
 
 REDIS_PORT ?= 6390
 SCENARIO ?= S2
@@ -13,6 +13,7 @@ BENCH_ARGS ?=
 test:
 	gradle --no-daemon test
 	python3 -m unittest discover -s bench/analyze -p 'test_*.py'
+	python3 -m unittest discover -s dashboard
 
 # Narrated walk-through: Spring service + real Redis that is killed and restarted under traffic (needs redis-server).
 demo:
@@ -89,3 +90,9 @@ synth:
 # M15 from infra/prices.json (fill it first) and a throughput measured on the deployed stack: make cost RPS=2000
 cost:
 	python3 scripts/cost.py --rps $(RPS)
+
+# Dashboard on synthetic local traffic: local Redis + the service + a load generator + the page at http://127.0.0.1:8099/.
+# Needs redis-server and Java 21. Starts nothing in the cloud; Ctrl-C stops everything it started.
+dashboard-demo:
+	gradle --no-daemon -q :app:installDist
+	python3 dashboard/demo.py
