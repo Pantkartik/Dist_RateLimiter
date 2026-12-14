@@ -28,20 +28,21 @@ needs your credentials and bills your account, so it is a deliberate step you ta
 
 ## Steps
 
-Prerequisites: an AWS account you are allowed to spend on, the AWS CLI configured, Node.js (the CDK CLI and jsii), Docker,
+Prerequisites (macOS: `brew install awscli openjdk@21 gradle node`): an AWS account you are allowed to spend on, the AWS CLI configured, Node.js (the CDK CLI and jsii), Docker,
 Java 21.
 
 ```bash
 # 1. Build the service image (needs Docker, which the development sandbox did not have)
 gradle :app:installDist
-docker build -t distlimiter .
+# EC2 t3 hosts are x86_64: on an Apple Silicon Mac you must build for that platform
+docker build --platform linux/amd64 -t distlimiter .
 
 # 2. Look at what would be created, before spending anything
 make synth                       # writes infra/cdk.out/DistLimiter.template.json
 
 # 3. Deploy (this starts billing). Replace the CIDR with your own public IP.
-cd infra
-npx aws-cdk@2 bootstrap          # once per account/region
+cd infra                         # contains cdk.json, which tells the CDK how to run the Java app
+npx aws-cdk@2 bootstrap -c allowedCidr=<your-ip>/32          # once per account/region
 npx aws-cdk@2 deploy -c allowedCidr=<your-ip>/32 -c budgetUsd=10 -c budgetEmail=<you@example.com>
 
 # 4. Push the image to the ECR repository from the stack output, then the instance pulls it on boot
