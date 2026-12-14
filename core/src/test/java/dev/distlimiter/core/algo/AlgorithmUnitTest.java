@@ -219,8 +219,23 @@ class AlgorithmUnitTest {
         assertThrows(IllegalArgumentException.class, () -> new RateLimitConfig(0, SEC, 1));
         assertThrows(IllegalArgumentException.class, () -> new RateLimitConfig(1, Duration.ZERO, 1));
         assertThrows(IllegalArgumentException.class, () -> new RateLimitConfig(1, SEC, 0));
+        assertThrows(IllegalArgumentException.class, () -> new RateLimitConfig(1, Duration.ofSeconds(Long.MAX_VALUE), 1));
         var l = new FixedWindowLimiter(RateLimitConfig.of(1, SEC), new ManualClock());
         assertThrows(IllegalArgumentException.class, () -> l.tryAcquire("k", 0));
+        assertThrows(IllegalArgumentException.class, () -> l.tryAcquire(null, 1));
+        assertThrows(NullPointerException.class, () -> new FixedWindowLimiter(null, new ManualClock()));
+        assertThrows(NullPointerException.class, () -> new FixedWindowLimiter(RateLimitConfig.of(1, SEC), null));
+    }
+
+    @Test
+    void windowAlgorithmsRejectRequestsLargerThanLimit() {
+        var cfg = RateLimitConfig.of(3, SEC);
+        for (RateLimiter l : new RateLimiter[]{new FixedWindowLimiter(cfg, new ManualClock()),
+                new SlidingWindowLogLimiter(cfg, new ManualClock()),
+                new SlidingWindowCounterLimiter(cfg, new ManualClock())}) {
+            assertFalse(l.tryAcquire("k", 4).allowed());
+            assertTrue(l.tryAcquire("k", 3).allowed(), "oversized denial must not consume capacity");
+        }
     }
 
     @Test

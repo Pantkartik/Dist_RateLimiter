@@ -12,10 +12,10 @@ import java.util.ArrayDeque;
  */
 public final class SlidingWindowLogLimiter extends AbstractKeyedLimiter<SlidingWindowLogLimiter.State> {
 
+    record Entry(long time, int permits) {}
+
     static final class State {
-        // One entry per admitted permit batch: [timestamp, permits] packed as two parallel deques.
-        final ArrayDeque<Long> times = new ArrayDeque<>();
-        final ArrayDeque<Integer> sizes = new ArrayDeque<>();
+        final ArrayDeque<Entry> entries = new ArrayDeque<>();
         long total;
     }
 
@@ -30,27 +30,26 @@ public final class SlidingWindowLogLimiter extends AbstractKeyedLimiter<SlidingW
 
     @Override
     protected Decision decide(State s, long now, int permits) {
+        if (permits > config.limit()) {
+            return Decision.deny(nanosToMillisCeil(config.windowNanos())); // can never succeed
+        }
         long w = config.windowNanos();
-        while (!s.times.isEmpty() && now - s.times.peekFirst() >= w) {
-            s.times.pollFirst();
-            s.total -= s.sizes.pollFirst();
+        while (!s.entries.isEmpty() && now - s.entries.peekFirst().time() >= w) {
+            s.total -= s.entries.pollFirst().permits();
         }
         if (s.total + permits <= config.limit()) {
-            s.times.addLast(now);
-            s.sizes.addLast(permits);
+            s.entries.addLast(new Entry(now, permits));
             s.total += permits;
             return Decision.allow(config.limit() - s.total);
         }
         // Wait until enough of the oldest entries expire to fit the request.
         long need = s.total + permits - config.limit();
         long freed = 0;
-        var tIt = s.times.iterator();
-        var sIt = s.sizes.iterator();
         long expiry = now + w;
-        while (tIt.hasNext() && freed < need) {
-            long t = tIt.next();
-            freed += sIt.next();
-            expiry = t + w;
+        for (Entry e : s.entries) {
+            if (freed >= need) break;
+            freed += e.permits();
+            expiry = e.time() + w;
         }
         return Decision.deny(nanosToMillisCeil(expiry - now));
     }

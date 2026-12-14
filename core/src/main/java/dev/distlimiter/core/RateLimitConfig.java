@@ -15,6 +15,11 @@ public record RateLimitConfig(long limit, Duration window, long burst) {
         if (limit <= 0) throw new IllegalArgumentException("limit must be > 0");
         if (window == null || window.isZero() || window.isNegative())
             throw new IllegalArgumentException("window must be positive");
+        try {
+            window.toNanos();
+        } catch (ArithmeticException e) {
+            throw new IllegalArgumentException("window too large", e);
+        }
         if (burst <= 0) throw new IllegalArgumentException("burst must be > 0");
     }
 

@@ -28,6 +28,9 @@ public final class FixedWindowLimiter extends AbstractKeyedLimiter<FixedWindowLi
 
     @Override
     protected Decision decide(State s, long now, int permits) {
+        if (permits > config.limit()) {
+            return Decision.deny(nanosToMillisCeil(config.windowNanos())); // can never succeed
+        }
         long w = config.windowNanos();
         long idx = Math.floorDiv(now, w);
         if (idx != s.windowIndex) {
