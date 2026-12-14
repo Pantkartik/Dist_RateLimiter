@@ -15,6 +15,8 @@ from a command. See `docs/ALGORITHMS.md` for the algorithms and complexity.
 - Milestone 6: consistent-hash ring with virtual nodes, sharded routing, key-movement benchmark S8 (done).
 - Milestone 7: chaos scenarios S9 (SIGKILL Redis under load) and S10 (200 ms Redis latency) measuring availability,
   misdecisions and time to recover for each fail policy (done).
+- Milestone 8: charts from the raw results (`make plots`) and a benchmark regression gate in CI (`make gate-run`,
+  `make gate`; see "Regression gate" below).
 - Not started: middleware, metrics endpoint, CI benchmark gate, AWS deployment.
 
 ## Build, test, benchmark
@@ -31,6 +33,23 @@ make report                   # results/*.json -> docs/BENCHMARKS.md (median, 95
 Integration tests and `make bench` start a throwaway `redis-server`. Set `DISTLIMITER_REDIS=host:port`
 (tests) or `REDIS=host:port` (bench) to use an existing instance. Docker/Testcontainers is not used yet;
 the PRD asks for it, and it can replace the local-process fixture without changing the tests.
+
+## Regression gate
+
+CI's `bench-gate` job runs a reduced sample (S3, S4, S6, S8 with 3 runs each, about 4 minutes) and compares the
+medians with `bench/baseline.json`, which holds the medians of the committed full runs (`make gate-baseline`
+rewrites it; do that only after an intended change and say why). A group fails if any of its runs missed its own
+scenario criterion, or a gated metric moved the wrong way beyond its tolerance:
+
+- machine-independent metrics are tight: over-admission of the atomic limiters at most +1 percentage point,
+  key movement within 3 points, hot-key hit ratio down at most 3 points, Redis calls per request within 10% + 0.02;
+- p99 may rise to 4x the baseline plus 3 ms, because a shared CI runner is slower and noisier than the machine that
+  produced the baseline. This catches order-of-magnitude regressions, not 20% ones; a tighter latency gate needs a
+  baseline recorded on the CI hardware.
+- the deliberately broken baselines (non-atomic, no breaker, modulo hashing) are gated on reproducing their problem.
+
+`bench/analyze/test_gate.py` covers each rule; `make gate` on a copy of the results with a 40x p99 and 35%
+over-admission fails with exit 1.
 
 ## Layout
 

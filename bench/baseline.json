@@ -1,0 +1,265 @@
+{
+  "groups": {
+    "S10/raw_lua": {
+      "metrics": {
+        "M11_availability_fault": 0.5501499999999999,
+        "M12_mttr_ms": 249,
+        "allowed_rate_fault": 0.33775
+      },
+      "runs": 5
+    },
+    "S10/resilient_fail_closed": {
+      "metrics": {
+        "M11_availability_fault": 1.0,
+        "M12_mttr_ms": 2249,
+        "allowed_rate_fault": 0.016725
+      },
+      "runs": 5
+    },
+    "S10/resilient_fail_open": {
+      "metrics": {
+        "M11_availability_fault": 1.0,
+        "M12_mttr_ms": 2249,
+        "allowed_rate_fault": 0.9915
+      },
+      "runs": 5
+    },
+    "S10/resilient_local_fallback": {
+      "metrics": {
+        "M11_availability_fault": 1.0,
+        "M12_mttr_ms": 2249,
+        "allowed_rate_fault": 0.4127
+      },
+      "runs": 5
+    },
+    "S2/l1_lua_token_bucket": {
+      "metrics": {
+        "M1_over_admission": -9.620802797098841e-05,
+        "M6_redis_calls_per_req": 0.0006659196389679674,
+        "hot_key_hit_ratio": 0.9993341152862767
+      },
+      "runs": 5
+    },
+    "S2/lua_token_bucket": {
+      "metrics": {
+        "M1_over_admission": -0.0004083273386382279,
+        "M6_redis_calls_per_req": 1.0000019582155957
+      },
+      "runs": 5
+    },
+    "S3/lua_token_bucket": {
+      "metrics": {
+        "M1_over_admission": -0.0005031942732466245,
+        "M6_redis_calls_per_req": 1.0000020104503207
+      },
+      "runs": 5
+    },
+    "S3/non_atomic_get_set": {
+      "metrics": {
+        "M1_over_admission": 36.670668240332006,
+        "M6_redis_calls_per_req": 2.0000048215659
+      },
+      "runs": 5
+    },
+    "S4/lua_token_bucket": {
+      "metrics": {
+        "M4_p999_ms": 2.929,
+        "M4_p99_ms": 0.618,
+        "M6_redis_calls_per_req": 1.000008
+      },
+      "runs": 5
+    },
+    "S4/naive_incr_fixed_window": {
+      "metrics": {
+        "M4_p999_ms": 2.411,
+        "M4_p99_ms": 0.561,
+        "M6_redis_calls_per_req": 1.169424
+      },
+      "runs": 5
+    },
+    "S4/non_atomic_get_set": {
+      "metrics": {
+        "M4_p999_ms": 2.699,
+        "M4_p99_ms": 0.602,
+        "M6_redis_calls_per_req": 2.000016
+      },
+      "runs": 5
+    },
+    "S5/lua_token_bucket": {
+      "metrics": {},
+      "runs": 5
+    },
+    "S6/l1_lua_token_bucket": {
+      "metrics": {
+        "M4_p999_ms": 1.649,
+        "M4_p99_ms": 0.245,
+        "M6_redis_calls_per_req": 0.206816,
+        "hot_key_hit_ratio": 0.9899829049575624
+      },
+      "runs": 5
+    },
+    "S6/lua_token_bucket": {
+      "metrics": {
+        "M4_p999_ms": 2.395,
+        "M4_p99_ms": 0.374,
+        "M6_redis_calls_per_req": 1.000008
+      },
+      "runs": 5
+    },
+    "S6b/l1_lua_token_bucket": {
+      "metrics": {
+        "M4_p999_ms": 1.432,
+        "M4_p99_ms": 0.212,
+        "M6_redis_calls_per_req": 0.059264,
+        "hot_key_hit_ratio": 0.989989813014085
+      },
+      "runs": 5
+    },
+    "S6b/lua_token_bucket": {
+      "metrics": {
+        "M4_p999_ms": 2.373,
+        "M4_p99_ms": 0.294,
+        "M6_redis_calls_per_req": 1.000008
+      },
+      "runs": 5
+    },
+    "S8/consistent_hash_n16_v1024": {
+      "metrics": {
+        "M10_key_movement_add": 0.05824,
+        "M10_key_movement_remove": 0.061
+      },
+      "runs": 5
+    },
+    "S8/consistent_hash_n16_v16": {
+      "metrics": {
+        "M10_key_movement_add": 0.051735,
+        "M10_key_movement_remove": 0.060035
+      },
+      "runs": 5
+    },
+    "S8/consistent_hash_n16_v256": {
+      "metrics": {
+        "M10_key_movement_add": 0.05618,
+        "M10_key_movement_remove": 0.05972
+      },
+      "runs": 5
+    },
+    "S8/consistent_hash_n16_v64": {
+      "metrics": {
+        "M10_key_movement_add": 0.05915,
+        "M10_key_movement_remove": 0.06677
+      },
+      "runs": 5
+    },
+    "S8/consistent_hash_n4_v1024": {
+      "metrics": {
+        "M10_key_movement_add": 0.19689,
+        "M10_key_movement_remove": 0.24565
+      },
+      "runs": 5
+    },
+    "S8/consistent_hash_n4_v16": {
+      "metrics": {
+        "M10_key_movement_add": 0.15559,
+        "M10_key_movement_remove": 0.297545
+      },
+      "runs": 5
+    },
+    "S8/consistent_hash_n4_v256": {
+      "metrics": {
+        "M10_key_movement_add": 0.197885,
+        "M10_key_movement_remove": 0.248675
+      },
+      "runs": 5
+    },
+    "S8/consistent_hash_n4_v64": {
+      "metrics": {
+        "M10_key_movement_add": 0.186025,
+        "M10_key_movement_remove": 0.247505
+      },
+      "runs": 5
+    },
+    "S8/consistent_hash_n8_v1024": {
+      "metrics": {
+        "M10_key_movement_add": 0.108385,
+        "M10_key_movement_remove": 0.12283
+      },
+      "runs": 5
+    },
+    "S8/consistent_hash_n8_v16": {
+      "metrics": {
+        "M10_key_movement_add": 0.11138,
+        "M10_key_movement_remove": 0.134125
+      },
+      "runs": 5
+    },
+    "S8/consistent_hash_n8_v256": {
+      "metrics": {
+        "M10_key_movement_add": 0.10631,
+        "M10_key_movement_remove": 0.12027
+      },
+      "runs": 5
+    },
+    "S8/consistent_hash_n8_v64": {
+      "metrics": {
+        "M10_key_movement_add": 0.099605,
+        "M10_key_movement_remove": 0.13759
+      },
+      "runs": 5
+    },
+    "S8/modulo_hash_n16": {
+      "metrics": {
+        "M10_key_movement_add": 0.941465,
+        "M10_key_movement_remove": 0.937675
+      },
+      "runs": 5
+    },
+    "S8/modulo_hash_n4": {
+      "metrics": {
+        "M10_key_movement_add": 0.79995,
+        "M10_key_movement_remove": 0.750165
+      },
+      "runs": 5
+    },
+    "S8/modulo_hash_n8": {
+      "metrics": {
+        "M10_key_movement_add": 0.888355,
+        "M10_key_movement_remove": 0.87427
+      },
+      "runs": 5
+    },
+    "S9/raw_lua": {
+      "metrics": {
+        "M11_availability_fault": 0.0006739890164753071,
+        "M12_mttr_ms": 237,
+        "allowed_rate_fault": 0.0006739890164752871
+      },
+      "runs": 5
+    },
+    "S9/resilient_fail_closed": {
+      "metrics": {
+        "M11_availability_fault": 1.0,
+        "M12_mttr_ms": 1987,
+        "allowed_rate_fault": 0.0
+      },
+      "runs": 5
+    },
+    "S9/resilient_fail_open": {
+      "metrics": {
+        "M11_availability_fault": 1.0,
+        "M12_mttr_ms": 1987,
+        "allowed_rate_fault": 1.0
+      },
+      "runs": 5
+    },
+    "S9/resilient_local_fallback": {
+      "metrics": {
+        "M11_availability_fault": 1.0,
+        "M12_mttr_ms": 1987,
+        "allowed_rate_fault": 0.40563070932960615
+      },
+      "runs": 5
+    }
+  },
+  "note": "Medians of the committed results/ runs. Regenerate with: make gate-baseline"
+}
