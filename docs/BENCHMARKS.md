@@ -520,6 +520,39 @@ Step profile (a run stops at the first step that breaks the SLO):
 | lua_token_bucket | 88.0 | 79.7 [64.5, 84.3] | 5/5 |
 | naive_incr_fixed_window | 56.0 | 14.5 [9.6, 29.0] | 5/5 |
 
+## S13 summary: one Redis, client-side ring over 3 Redis, and a 3-master Redis Cluster at 5,000 req/s
+
+- open loop, 1000 keys, limit that never rejects; same Lua script in all three; all processes share one 4-core machine
+- node load = EVALSHA calls per node over the measured period, max over mean (1.00 is even)
+
+| Topology | Achieved (req/s) | p50 (ms) | p99 (ms) | p99.9 (ms) | Error rate | Node load max/mean | Runs meeting SLO |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| client_ring_3_redis | 5,000 | 0.087 | 0.393 [0.256, 0.585] | 2.749 | +0.00% | 1.03 | 5/5 |
+| redis_cluster_3_masters | 5,000 | 0.089 | 0.369 [0.291, 0.578] | 2.181 | +0.00% | 1.02 | 5/5 |
+| single_redis | 5,000 | 0.089 | 0.698 [0.346, 1.303] | 2.677 | +0.00% | 1.00 | 5/5 |
+
+## S13b summary: one Redis, client-side ring over 3 Redis, and a 3-master Redis Cluster at 20,000 req/s
+
+- open loop, 1000 keys, limit that never rejects; same Lua script in all three; all processes share one 4-core machine
+- node load = EVALSHA calls per node over the measured period, max over mean (1.00 is even)
+
+| Topology | Achieved (req/s) | p50 (ms) | p99 (ms) | p99.9 (ms) | Error rate | Node load max/mean | Runs meeting SLO |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| client_ring_3_redis | 20,000 | 0.091 | 2.077 [1.989, 2.257] | 5.679 | +0.00% | 1.03 | 5/5 |
+| redis_cluster_3_masters | 20,000 | 0.097 | 1.907 [1.548, 2.493] | 5.783 | +0.00% | 1.02 | 5/5 |
+| single_redis | 20,000 | 0.082 | 2.335 [1.979, 3.225] | 6.339 | +0.00% | 1.00 | 5/5 |
+
+## S14 summary: what the Spring filter adds to an HTTP request
+
+- one-endpoint Spring Boot service, real HTTP over loopback at 2,000 req/s open loop, 200 keys, limit that never rejects (every request pays the whole decision)
+- p99 columns are the median of the per-run p99 with a 95% bootstrap interval; compare intervals, not single numbers
+
+| Variant | p50 (ms) | p99 (ms) [95% CI] | p99.9 (ms) | Error rate | Runs passing |
+| --- | --- | --- | --- | --- | --- |
+| http_filter_in_process_limiter | 0.258 | 1.429 [1.161, 1.903] | 4.595 | +0.00% | 5/5 |
+| http_filter_redis_limiter | 0.310 | 1.367 [0.911, 1.863] | 3.789 | +0.00% | 5/5 |
+| http_no_filter | 0.246 | 1.889 [1.283, 2.527] | 4.707 | +0.00% | 5/5 |
+
 ## Limitations
 
 - \* Closed-loop latency (S2/S3 only) suffers coordinated omission and is for information only. S4 and S5 are open loop: latency is measured from each request's intended send time.
@@ -539,4 +572,6 @@ Step profile (a run stops at the first step that breaks the SLO):
 - The chaos rule (2 requests/s per key) is tight on purpose so that fail-open over-admission is visible; it makes the allowed share and misdecision counts specific to this rule, not general. The load generator uses platform threads in these scenarios, as Jedis pins virtual threads during socket I/O.
 - M2: one paced client at 90% of the limit on one connection, two keys in turn. It checks that the limiter never rejects a request the rule allows when nothing races; it says nothing about false rejects under 500 concurrent clients (S2 reports that as a small under-admission in M1).
 - S11 changes the limit (2 to 4 per second per key) with `reconfigure`; the shadow limiter keeps the old rule, so its misdecision counts in the raw files are the rule change, not errors. Changing the window is refused, because stored tokens are scaled by it.
+- S13: everything runs on one 4-core box, so adding Redis processes adds CPU contention instead of capacity; the comparison says how the topologies behave at a rate one Redis can already serve, not how they scale. The cluster here has no replicas and no failover test; resharding state migration is described in docs/ALGORITHMS.md, not measured.
+- S14: the filter's cost is tiny next to HTTP and scheduling noise on a shared machine, so the figures show that it is not measurable here, not that it is zero. The Redis variant adds one loopback round trip per request.
 - M15 (cost) is not measured: it needs a deployed instance (see docs/DEPLOY.md when present). S7 (scale-out) and S12 (clock skew) are not measured; reasons in docs/ALGORITHMS.md.

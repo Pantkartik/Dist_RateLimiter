@@ -63,6 +63,12 @@ public final class BenchMain {
     static final String NAIVE_FIXED = "naive_incr_fixed_window";
     static final String L1_LUA = "l1_lua_token_bucket";
 
+    static final String TOPO_SINGLE = "single_redis";
+    static final String TOPO_RING = "client_ring_3_redis";
+    static final String TOPO_CLUSTER = "redis_cluster_3_masters";
+    static final String HTTP_PLAIN = "http_no_filter";
+    static final String HTTP_FILTER_LOCAL = "http_filter_in_process_limiter";
+    static final String HTTP_FILTER_REDIS = "http_filter_redis_limiter";
     static final String RAW_LUA = "raw_lua";
     static final String FAIL_OPEN = "resilient_fail_open";
     static final String FAIL_CLOSED = "resilient_fail_closed";
@@ -114,6 +120,8 @@ public final class BenchMain {
         return switch (scenario) {
             case "S1" -> boundaryBurst(label);
             case "S11" -> hotReload(label);
+            case "S13" -> topology(label, algos(TOPO_SINGLE + "," + TOPO_RING + "," + TOPO_CLUSTER));
+            case "S14" -> serviceOverhead(label, algos(HTTP_PLAIN + "," + HTTP_FILTER_LOCAL + "," + HTTP_FILTER_REDIS));
             case "M2" -> falseRejects(label);
             case "M14" -> memoryPerKey(label);
             case "S2" -> closedLoopSingleKey(label, algos(LUA + "," + L1_LUA));
@@ -473,6 +481,204 @@ public final class BenchMain {
             write(scenario, v.name(), 1, config, r.metrics(), pass, null);
             System.out.printf("%s %-30s M3=%.3f (boundary %.3f, refill %.3f, saturated %.3f)  %s%n", scenario, v.name(), r.ratio(),
                     r.boundaryRatio(), r.refillRatio(), r.saturatedRatio(), pass ? "PASS" : "FAIL");
+        }
+        return allPass;
+    }
+
+    // ---- S13 ----
+
+    /**
+     * S13: the same Lua token bucket on one Redis, on three Redis instances behind the client-side consistent-hash ring,
+     * and on a 3-master Redis Cluster. Open-loop load over many keys (limit never rejects). Reports latency and how the
+     * Redis work is spread over the nodes (max/mean of EVALSHA calls per node: 1.0 is perfectly even).
+     */
+    private boolean topology(String scenario, List<String> algorithms) throws Exception {
+        int runs = Integer.parseInt(a.getOrDefault("runs", "5"));
+        double rate = Double.parseDouble(a.getOrDefault("rate", "5000"));
+        double duration = Double.parseDouble(a.getOrDefault("duration", "20"));
+        double warmup = Double.parseDouble(a.getOrDefault("warmup", "5"));
+        int keys = Integer.parseInt(a.getOrDefault("keys", "1000"));
+        long seed = Long.parseLong(a.getOrDefault("seed", "1"));
+        double slo = Double.parseDouble(a.getOrDefault("slo-p99-ms", "5"));
+        double maxErr = Double.parseDouble(a.getOrDefault("max-error-rate", "0.001"));
+        boolean allPass = true;
+        for (String algo : algorithms) {
+            for (int run = 1; run <= runs; run++) {
+                List<RedisProcess> procs = new ArrayList<>();
+                ClusterProcess cluster = null;
+                List<JedisPool> pools = new ArrayList<>();
+                redis.clients.jedis.JedisCluster jc = null;
+                try {
+                    RateLimitConfig cfg = openLoopLimiterConfig();
+                    String prefix = "topo:" + UUID.randomUUID() + ":";
+                    RateLimiter limiter;
+                    List<Integer> nodePorts = new ArrayList<>();
+                    switch (algo) {
+                        case TOPO_SINGLE, TOPO_RING -> {
+                            int n = algo.equals(TOPO_SINGLE) ? 1 : 3;
+                            var ring = new dev.distlimiter.core.shard.ShardedTokenSource(ConsistentHashRing.DEFAULT_VNODES);
+                            RateLimiter only = null;
+                            for (int i = 0; i < n; i++) {
+                                RedisProcess rp = new RedisProcess();
+                                rp.start();
+                                procs.add(rp);
+                                nodePorts.add(rp.port());
+                                JedisPool p = new JedisPool(bigPool(), "127.0.0.1", rp.port(), 5000);
+                                pools.add(p);
+                                var l = new RedisTokenBucketLimiter(p, cfg, prefix);
+                                if (n == 1) only = l;
+                                else ring.addShard("node" + i, l);
+                            }
+                            limiter = n == 1 ? only : ring;
+                        }
+                        case TOPO_CLUSTER -> {
+                            cluster = new ClusterProcess(3);
+                            nodePorts.addAll(cluster.ports());
+                            var nodes = new java.util.HashSet<redis.clients.jedis.HostAndPort>();
+                            nodes.add(new redis.clients.jedis.HostAndPort("127.0.0.1", cluster.ports().get(0)));
+                            var poolCfg = new org.apache.commons.pool2.impl.GenericObjectPoolConfig<redis.clients.jedis.Connection>();
+                            poolCfg.setMaxTotal(512);
+                            poolCfg.setMaxIdle(512);
+                            poolCfg.setMinIdle(32);
+                            poolCfg.setMaxWait(Duration.ofSeconds(30));
+                            jc = new redis.clients.jedis.JedisCluster(nodes,
+                                    redis.clients.jedis.DefaultJedisClientConfig.builder().socketTimeoutMillis(5000).build(), 5, poolCfg);
+                            limiter = new dev.distlimiter.redis.ClusterTokenBucketLimiter(jc, cfg, prefix);
+                        }
+                        default -> throw new IllegalArgumentException("unknown algorithm " + algo);
+                    }
+                    for (int i = 0; i < 300; i++) limiter.tryAcquire("warm" + i); // loads the script on every node
+                    long[] before = evalCalls(nodePorts);
+                    RedisCounted counter = limiter instanceof RedisCounted rc ? rc : null;
+                    var r = OpenLoopRunner.run(limiter, new OpenLoopRunner.Config(rate, duration, warmup, keys, seed + run), counter, Map::of);
+                    long[] after = evalCalls(nodePorts);
+                    double sum = 0, max = 0;
+                    for (int i = 0; i < after.length; i++) {
+                        double d = after[i] - before[i];
+                        sum += d;
+                        max = Math.max(max, d);
+                    }
+                    Map<String, Object> metrics = new LinkedHashMap<>(r.metrics());
+                    metrics.put("node_load_max_over_mean", sum == 0 ? 0 : max / (sum / after.length));
+                    metrics.put("nodes", nodePorts.size());
+                    boolean pass = meets(r, rate, slo, maxErr);
+                    allPass &= pass;
+                    Map<String, Object> config = openLoopConfig(algo, rate, duration, warmup, keys, seed + run, slo, maxErr);
+                    config.put("nodes", nodePorts.size());
+                    write(scenario, algo, run, config, metrics, pass, null);
+                    System.out.printf("%s %-26s run %d/%d  rate=%.0f achieved=%.0f p50=%.3f p99=%.2f p99.9=%.2f ms err=%.3f%% node load max/mean=%.2f  %s%n",
+                            scenario, algo, run, runs, rate, r.achievedRps(), (double) r.metrics().get("M4_p50_ms"), r.p99Ms(),
+                            (double) r.metrics().get("M4_p999_ms"), r.errorRate() * 100,
+                            (double) metrics.get("node_load_max_over_mean"), pass ? "PASS" : "FAIL");
+                } finally {
+                    if (jc != null) jc.close();
+                    for (JedisPool p : pools) p.close();
+                    for (RedisProcess rp : procs) rp.close();
+                    if (cluster != null) cluster.close();
+                }
+            }
+        }
+        return allPass;
+    }
+
+    private static JedisPoolConfig bigPool() {
+        JedisPoolConfig pc = new JedisPoolConfig();
+        pc.setMaxTotal(520);
+        pc.setMaxIdle(520);
+        pc.setMinIdle(32);
+        pc.setMaxWait(Duration.ofSeconds(30));
+        return pc;
+    }
+
+    /** EVALSHA + EVAL calls served by each node so far (from INFO commandstats). */
+    private static long[] evalCalls(List<Integer> ports) {
+        long[] out = new long[ports.size()];
+        for (int i = 0; i < out.length; i++) {
+            try (Jedis j = new Jedis("127.0.0.1", ports.get(i))) {
+                for (String line : j.info("commandstats").split("\\r?\\n")) {
+                    if (line.startsWith("cmdstat_evalsha:") || line.startsWith("cmdstat_eval:")) {
+                        out[i] += Long.parseLong(line.substring(line.indexOf("calls=") + 6, line.indexOf(',')));
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    // ---- S14 ----
+
+    /**
+     * S14: what the Spring filter adds to an HTTP request. The same one-endpoint service runs with no filter, with the
+     * filter over an in-process limiter, and with the filter over the Redis limiter; open-loop HTTP load over a real
+     * socket (latency from intended send time), limit high enough that nothing is rejected, so every request pays the
+     * full decision cost. The difference to {@code http_no_filter} is the cost of the service layer.
+     */
+    private boolean serviceOverhead(String scenario, List<String> algorithms) throws Exception {
+        int runs = Integer.parseInt(a.getOrDefault("runs", "5"));
+        double rate = Double.parseDouble(a.getOrDefault("rate", "2000"));
+        double duration = Double.parseDouble(a.getOrDefault("duration", "20"));
+        double warmup = Double.parseDouble(a.getOrDefault("warmup", "5"));
+        int keys = Integer.parseInt(a.getOrDefault("keys", "200"));
+        long seed = Long.parseLong(a.getOrDefault("seed", "1"));
+        double slo = Double.parseDouble(a.getOrDefault("slo-p99-ms", "20"));
+        String[] hp = a.getOrDefault("redis", "127.0.0.1:6379").split(":");
+        boolean allPass = true;
+        for (String algo : algorithms) {
+            for (int run = 1; run <= runs; run++) {
+                List<String> props = new ArrayList<>(List.of("distlimiter.limit=1000000", "distlimiter.window=1s"));
+                switch (algo) {
+                    case HTTP_PLAIN -> props.add("distlimiter.enabled=false");
+                    case HTTP_FILTER_LOCAL -> props.add("distlimiter.enabled=true");
+                    case HTTP_FILTER_REDIS -> props.addAll(List.of("distlimiter.store.host=" + hp[0], "distlimiter.store.port=" + hp[1],
+                            "distlimiter.store.timeout=1s", "distlimiter.store.max-connections=256"));
+                    default -> throw new IllegalArgumentException("unknown algorithm " + algo);
+                }
+                try (var ctx = ServiceApp.start(props.toArray(new String[0]))) {
+                    java.net.http.HttpClient client = java.net.http.HttpClient.newBuilder()
+                            .version(java.net.http.HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(2)).build();
+                    String base = "http://127.0.0.1:" + ServiceApp.port(ctx) + "/hello";
+                    RateLimiter http = (key, permits) -> {
+                        try {
+                            var resp = client.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(base))
+                                    .header("X-API-Key", key).GET().build(), java.net.http.HttpResponse.BodyHandlers.discarding());
+                            if (resp.statusCode() == 200) return dev.distlimiter.core.Decision.allow(0);
+                            if (resp.statusCode() == 429) return dev.distlimiter.core.Decision.deny(1);
+                            throw new IllegalStateException("HTTP " + resp.statusCode());
+                        } catch (java.io.IOException e) {
+                            throw new IllegalStateException(e);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException(e);
+                        }
+                    };
+                    for (int i = 0; i < 200; i++) http.tryAcquire("warm" + i); // connections, JIT, class loading
+                    var r = OpenLoopRunner.run(http, new OpenLoopRunner.Config(rate, duration, warmup, keys, seed + run), null, Map::of);
+                    // Validity check: with the filter on, every request must have been decided (and none denied).
+                    Map<String, Object> metrics = new LinkedHashMap<>(r.metrics());
+                    boolean filtered = !algo.equals(HTTP_PLAIN);
+                    boolean valid = true;
+                    if (filtered) {
+                        var fm = ctx.getBean(dev.distlimiter.spring.RateLimitMetrics.class);
+                        metrics.put("filter_decisions", fm.allowed() + fm.denied());
+                        metrics.put("filter_denied", fm.denied());
+                        valid = fm.allowed() + fm.denied() >= ((Number) r.metrics().get("measured_requests")).longValue() && fm.denied() == 0;
+                    }
+                    boolean pass = valid && meets(r, rate, slo, 0.001);
+                    allPass &= pass;
+                    Map<String, Object> config = baseConfig(algo, 1_000_000, 1_000_000);
+                    config.put("loop", "open_http");
+                    config.put("rate", rate);
+                    config.put("duration_s", duration);
+                    config.put("warmup_s", warmup);
+                    config.put("keys", keys);
+                    config.put("seed", seed + run);
+                    config.put("slo_p99_ms", slo);
+                    write(scenario, algo, run, config, metrics, pass, null);
+                    System.out.printf("%s %-32s run %d/%d  achieved=%.0f p50=%.3f p99=%.2f p99.9=%.2f ms err=%.3f%%  %s%n", scenario, algo,
+                            run, runs, r.achievedRps(), (double) r.metrics().get("M4_p50_ms"), r.p99Ms(),
+                            (double) r.metrics().get("M4_p999_ms"), r.errorRate() * 100, pass ? "PASS" : "FAIL");
+                }
+            }
         }
         return allPass;
     }

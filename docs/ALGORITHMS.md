@@ -200,3 +200,33 @@ Not measured, and why:
 - **S7 scale-out / M9.** Scaling efficiency from 1, 2 and 4 limiter nodes needs hosts that do not share CPU with the
   load generator and with Redis. This sandbox has 4 cores for all of them, so a 4-node run would measure CPU
   contention, not the limiter. The S5 knee (40,000 req/s) is for one client process.
+
+## Redis Cluster comparison and service-layer cost (milestone 11)
+
+**S13: one Redis, a client-side ring over 3 Redis instances, and a 3-master Redis Cluster** (`ClusterTokenBucketLimiter`,
+same Lua script; 5 runs each at 5,000 and 20,000 req/s, 1,000 keys). The three topologies are not distinguishable here:
+p50 is 0.08 to 0.10 ms everywhere and the p99 confidence intervals overlap at both rates (at 5,000: single 0.70 ms
+[0.35, 1.30], ring 0.39 [0.26, 0.59], cluster 0.37 [0.29, 0.58]; at 20,000: 2.3, 2.1 and 1.9 ms). Work is spread evenly by
+both the ring and the cluster (EVALSHA calls per node, max/mean 1.02 to 1.03). All the processes share 4 cores, so extra
+Redis processes add contention rather than capacity; this says the ring and the cluster cost the same per decision at
+rates one Redis already serves, not how they scale.
+
+What differs is behaviour on resharding, which is reasoned about here and not measured:
+
+| | Client-side ring (this repo) | Redis Cluster |
+| --- | --- | --- |
+| Placement | consistent hash with virtual nodes, in the client | 16,384 hash slots by CRC16, assigned to masters |
+| Keys that move when a node joins | about 1/(N+1) (S8) | slots are rebalanced by the operator; about 1/(N+1) of the slots |
+| State of moved keys | lost: a moved key meets a fresh bucket (limit relaxed for those keys once) | migrated with the slot (MIGRATE); during migration a request may pay an extra redirect (ASK/MOVED) |
+| Client | any Redis client plus the ring | a cluster-aware client with topology refresh |
+| Failure handling | circuit breaker per shard (milestone 4); no automatic failover | replicas and failover provided by the cluster; this cluster has none and failover was not tested |
+
+The ring's lost state is a real cost only for buckets that are partly full at the moment of the move; for rate limits it
+is usually acceptable (a one-time extra burst per moved key), and it is why the ring needs no migration protocol.
+
+**S14: what the Spring filter adds.** One-endpoint Spring Boot service, real HTTP over loopback at 2,000 req/s open loop,
+5 runs per variant. p99 was 1.89 ms [1.28, 2.53] without the filter, 1.43 ms [1.16, 1.90] with the filter over the
+in-process limiter and 1.37 ms [0.91, 1.86] over the Redis limiter. The intervals overlap, and the filter variants are
+nominally lower, which is noise: the filter's cost is below what this machine can resolve next to HTTP and scheduling
+noise. The result is "not measurable here", not "free". Every request in the filtered variants was decided (checked
+against the filter's own counter) and none was denied.

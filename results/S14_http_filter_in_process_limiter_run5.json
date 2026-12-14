@@ -1,0 +1,45 @@
+{
+  "scenario" : "S14",
+  "git_sha" : "ac6d184",
+  "timestamp" : "2026-12-14T12:31:40.840476370Z",
+  "env" : {
+    "cpu" : "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "cores" : 4,
+    "ram_gb" : 14,
+    "jvm" : "Ubuntu 21.0.13.1",
+    "jvm_flags" : "-Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes= -Dfile.encoding=UTF-8 -Duser.country=US -Duser.language=en -Duser.variant -XX:+UnlockDiagnosticVMOptions -XX:DisableIntrinsic=_base64_encodeBlock,_base64_decodeBlock",
+    "os" : "Linux 6.18.44-fc-v1607",
+    "redis" : "7.0.15",
+    "instance" : "local",
+    "region" : "n/a"
+  },
+  "config" : {
+    "algorithm" : "http_filter_in_process_limiter",
+    "limit" : 1000000,
+    "burst" : 1000000,
+    "window_s" : 1.0,
+    "loop" : "open_http",
+    "rate" : 2000.0,
+    "duration_s" : 10.0,
+    "warmup_s" : 5.0,
+    "keys" : 200,
+    "seed" : 6,
+    "slo_p99_ms" : 20.0
+  },
+  "metrics" : {
+    "offered_rps" : 2000.0,
+    "achieved_rps" : 2000.0468100955668,
+    "measured_requests" : 20000,
+    "error_rate" : 0.0,
+    "M4_p50_ms" : 0.258,
+    "M4_p95_ms" : 0.427,
+    "M4_p99_ms" : 1.429,
+    "M4_p999_ms" : 3.181,
+    "M4_max_ms" : 6.199,
+    "dispatch_lag_p99_ms" : 0.084,
+    "filter_decisions" : 30200,
+    "filter_denied" : 0
+  },
+  "pass" : true,
+  "run" : 5
+}

@@ -53,6 +53,8 @@ METRICS = [
     ("M14_bytes_per_key_memory_usage", "M14 bytes per key (MEMORY USAGE)", "num"),
     ("M14_bytes_per_key_used_memory_delta", "M14 bytes per key (used_memory delta, noisy)", "num"),
     ("allowed_rate_baseline", "share allowed before the rule change", "ratio"),
+    ("node_load_max_over_mean", "node load max / mean (EVALSHA calls)", "num"),
+    ("filter_decisions", "requests decided by the filter (incl. warmup)", "int"),
     ("admitted", "admitted", "int"),
     ("ideal_admitted", "ideal admitted", "int"),
 ]
@@ -153,7 +155,7 @@ def render(summary, charts=()):
         lines += ["## Charts", "", "Bars and lines are medians; dots are the individual runs. Redraw with `make plots`.", ""]
         lines += [f"![{name}](img/{name})" for name in charts] + [""]
     for (scenario, algo), row in summary.items():
-        if scenario.startswith("S8") or scenario in ("S1", "M14"):
+        if scenario.startswith(("S8", "S13")) or scenario in ("S1", "M14", "S14"):
             continue  # rendered as comparison tables below
         cfg, env = row["config"], row["env"]
         lines += [f"## {scenario}: {algo}", "",
@@ -295,6 +297,35 @@ def render(summary, charts=()):
             lines.append(f"| {algo} | {m['M14_bytes_per_key_memory_usage'][0]:.1f} | {d[0]:.1f} [{d[1]:.1f}, {d[2]:.1f}] | "
                          f"{sum(1 for r in row['raw_pass'] if r)}/{row['runs']} |")
         lines.append("")
+    for scenario in sorted({sc for (sc, _a) in summary if sc.startswith("S13")}):
+        rows = {algo: row for (sc, algo), row in summary.items() if sc == scenario}
+        cfg = next(iter(rows.values()))["config"]
+        lines += [f"## {scenario} summary: one Redis, client-side ring over 3 Redis, and a 3-master Redis Cluster at {cfg.get('rate', 0):,.0f} req/s", "",
+                  f"- open loop, {cfg.get('keys')} keys, limit that never rejects; same Lua script in all three; all processes share one 4-core machine",
+                  "- node load = EVALSHA calls per node over the measured period, max over mean (1.00 is even)", "",
+                  "| Topology | Achieved (req/s) | p50 (ms) | p99 (ms) | p99.9 (ms) | Error rate | Node load max/mean | Runs meeting SLO |",
+                  "| --- | --- | --- | --- | --- | --- | --- | --- |"]
+        for algo, row in rows.items():
+            m = row["metrics"]
+            ci = m["M4_p99_ms"]
+            lines.append(f"| {algo} | {m['achieved_rps'][0]:,.0f} | {m['M4_p50_ms'][0]:.3f} | {ci[0]:.3f} [{ci[1]:.3f}, {ci[2]:.3f}] | "
+                         f"{m['M4_p999_ms'][0]:.3f} | {fmt(m['error_rate'][0], 'pct')} | {m['node_load_max_over_mean'][0]:.2f} | "
+                         f"{sum(1 for r in row['raw_pass'] if r)}/{row['runs']} |")
+        lines.append("")
+    s14 = {algo: row for (sc, algo), row in summary.items() if sc == "S14"}
+    if s14:
+        cfg = next(iter(s14.values()))["config"]
+        lines += ["## S14 summary: what the Spring filter adds to an HTTP request", "",
+                  f"- one-endpoint Spring Boot service, real HTTP over loopback at {cfg.get('rate', 0):,.0f} req/s open loop, "
+                  f"{cfg.get('keys')} keys, limit that never rejects (every request pays the whole decision)",
+                  "- p99 columns are the median of the per-run p99 with a 95% bootstrap interval; compare intervals, not single numbers", "",
+                  "| Variant | p50 (ms) | p99 (ms) [95% CI] | p99.9 (ms) | Error rate | Runs passing |", "| --- | --- | --- | --- | --- | --- |"]
+        for algo, row in s14.items():
+            m = row["metrics"]
+            ci = m["M4_p99_ms"]
+            lines.append(f"| {algo} | {m['M4_p50_ms'][0]:.3f} | {ci[0]:.3f} [{ci[1]:.3f}, {ci[2]:.3f}] | {m['M4_p999_ms'][0]:.3f} | "
+                         f"{fmt(m['error_rate'][0], 'pct')} | {sum(1 for r in row['raw_pass'] if r)}/{row['runs']} |")
+        lines.append("")
     lines += ["## Limitations", "",
               "- \\* Closed-loop latency (S2/S3 only) suffers coordinated omission and is for information only. "
               "S4 and S5 are open loop: latency is measured from each request's intended send time.",
@@ -347,6 +378,11 @@ def render(summary, charts=()):
               "- S11 changes the limit (2 to 4 per second per key) with `reconfigure`; the shadow limiter keeps the old rule, so "
               "its misdecision counts in the raw files are the rule change, not errors. Changing the window is refused, because "
               "stored tokens are scaled by it.",
+              "- S13: everything runs on one 4-core box, so adding Redis processes adds CPU contention instead of capacity; the "
+              "comparison says how the topologies behave at a rate one Redis can already serve, not how they scale. The cluster "
+              "here has no replicas and no failover test; resharding state migration is described in docs/ALGORITHMS.md, not measured.",
+              "- S14: the filter's cost is tiny next to HTTP and scheduling noise on a shared machine, so the figures show that it "
+              "is not measurable here, not that it is zero. The Redis variant adds one loopback round trip per request.",
               "- M15 (cost) is not measured: it needs a deployed instance (see docs/DEPLOY.md when present). S7 (scale-out) and "
               "S12 (clock skew) are not measured; reasons in docs/ALGORITHMS.md.", ""]
     return "\n".join(lines)
