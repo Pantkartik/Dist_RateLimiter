@@ -7,7 +7,7 @@ Each cell is the median over runs with a 95% bootstrap confidence interval of th
 ## S2: lua_token_bucket
 
 - runs: 5, result: **PASS**, git: 3df3fb5
-- config: limit 1000, burst 1000, window 1.0 s, 500 clients, 10.0 s per run, warmup 0 s, closed-loop
+- config: limit=1000, burst=1000, window_s=1.0, clients=500, duration_s=10.0, warmup_s=0, loop=closed
 - env: Intel(R) Xeon(R) Processor @ 2.30GHz (4 cores, 14 GB), JVM Ubuntu 21.0.13.1, Redis 7.0.15, instance local, region n/a
 
 | Metric | Median | 95% CI |
@@ -21,7 +21,7 @@ Each cell is the median over runs with a 95% bootstrap confidence interval of th
 ## S3: lua_token_bucket
 
 - runs: 5, result: **PASS**, git: 3df3fb5
-- config: limit 1000, burst 1000, window 1.0 s, 500 clients, 10.0 s per run, warmup 0 s, closed-loop
+- config: limit=1000, burst=1000, window_s=1.0, clients=500, duration_s=10.0, warmup_s=0, loop=closed
 - env: Intel(R) Xeon(R) Processor @ 2.30GHz (4 cores, 14 GB), JVM Ubuntu 21.0.13.1, Redis 7.0.15, instance local, region n/a
 
 | Metric | Median | 95% CI |
@@ -35,7 +35,7 @@ Each cell is the median over runs with a 95% bootstrap confidence interval of th
 ## S3: non_atomic_get_set
 
 - runs: 5, result: **PASS**, git: 3df3fb5
-- config: limit 1000, burst 1000, window 1.0 s, 500 clients, 10.0 s per run, warmup 0 s, closed-loop
+- config: limit=1000, burst=1000, window_s=1.0, clients=500, duration_s=10.0, warmup_s=0, loop=closed
 - env: Intel(R) Xeon(R) Processor @ 2.30GHz (4 cores, 14 GB), JVM Ubuntu 21.0.13.1, Redis 7.0.15, instance local, region n/a
 
 | Metric | Median | 95% CI |
@@ -46,6 +46,77 @@ Each cell is the median over runs with a 95% bootstrap confidence interval of th
 | admitted | 369,705 | [358,440, 413,821] |
 | ideal admitted | 11,011 | [11,005, 11,022] |
 
+## S4: lua_token_bucket
+
+- runs: 5, result: **PASS**, git: f35db79
+- config: limit=1000000, burst=1000000, window_s=1.0, loop=open, rate=5000.0, duration_s=20.0, warmup_s=5.0, keys=1000, slo_p99_ms=5.0, max_error_rate=0.001 (per-run seed = base seed + run number)
+- env: Intel(R) Xeon(R) Processor @ 2.30GHz (4 cores, 14 GB), JVM Ubuntu 21.0.13.1, Redis 7.0.15, instance local, region n/a
+
+| Metric | Median | 95% CI |
+| --- | --- | --- |
+| M4 p50 (ms) | 0.090 | [0.080, 0.092] |
+| M4 p95 (ms) | 0.145 | [0.134, 0.153] |
+| M4 p99 (ms) | 0.801 | [0.650, 1.098] |
+| M4 p99.9 (ms) | 3.203 | [2.519, 39.167] |
+| achieved rate (req/s) | 5,000 | [5,000, 5,000] |
+| error rate | +0.00% | [+0.00%, +0.00%] |
+| M6 Redis calls / req | 1.000 | [1.000, 1.000] |
+
+## S4: naive_incr_fixed_window
+
+- runs: 5, result: **PASS**, git: f35db79
+- config: limit=1000000, burst=1000000, window_s=1.0, loop=open, rate=5000.0, duration_s=20.0, warmup_s=5.0, keys=1000, slo_p99_ms=5.0, max_error_rate=0.001 (per-run seed = base seed + run number)
+- env: Intel(R) Xeon(R) Processor @ 2.30GHz (4 cores, 14 GB), JVM Ubuntu 21.0.13.1, Redis 7.0.15, instance local, region n/a
+
+| Metric | Median | 95% CI |
+| --- | --- | --- |
+| M4 p50 (ms) | 0.074 | [0.069, 0.075] |
+| M4 p95 (ms) | 0.147 | [0.133, 0.151] |
+| M4 p99 (ms) | 0.417 | [0.271, 0.474] |
+| M4 p99.9 (ms) | 1.974 | [1.908, 2.153] |
+| achieved rate (req/s) | 5,000 | [5,000, 5,000] |
+| error rate | +0.00% | [+0.00%, +0.00%] |
+| M6 Redis calls / req | 1.169 | [1.169, 1.169] |
+
+## S4: non_atomic_get_set
+
+- runs: 5, result: **PASS**, git: f35db79
+- config: limit=1000000, burst=1000000, window_s=1.0, loop=open, rate=5000.0, duration_s=20.0, warmup_s=5.0, keys=1000, slo_p99_ms=5.0, max_error_rate=0.001 (per-run seed = base seed + run number)
+- env: Intel(R) Xeon(R) Processor @ 2.30GHz (4 cores, 14 GB), JVM Ubuntu 21.0.13.1, Redis 7.0.15, instance local, region n/a
+
+| Metric | Median | 95% CI |
+| --- | --- | --- |
+| M4 p50 (ms) | 0.119 | [0.116, 0.123] |
+| M4 p95 (ms) | 0.162 | [0.160, 0.176] |
+| M4 p99 (ms) | 0.324 | [0.211, 0.530] |
+| M4 p99.9 (ms) | 2.249 | [2.113, 2.791] |
+| achieved rate (req/s) | 5,000 | [5,000, 5,000] |
+| error rate | +0.00% | [+0.00%, +0.00%] |
+| M6 Redis calls / req | 2.000 | [2.000, 2.000] |
+
+## S5: lua_token_bucket
+
+- runs: 5, result: **PASS**, git: f35db79
+- config: limit=1000000, burst=1000000, window_s=1.0, loop=open, keys=1000, slo_p99_ms=5.0, max_error_rate=0.001, rates=[2000, 5000, 10000, 15000, 20000, 30000, 40000, 60000], step_duration_s=8.0, step_warmup_s=2.0 (per-run seed = base seed + run number)
+- env: Intel(R) Xeon(R) Processor @ 2.30GHz (4 cores, 14 GB), JVM Ubuntu 21.0.13.1, Redis 7.0.15, instance local, region n/a
+
+| Metric | Median | 95% CI |
+| --- | --- | --- |
+| M5 knee throughput (req/s) | 40,000 | [40,000, 40,000] |
+
+Step profile (a run stops at the first step that breaks the SLO):
+
+| Offered (req/s) | Runs reaching this step | Median achieved (req/s) | Median p99 (ms) | Runs meeting SLO |
+| --- | --- | --- | --- | --- |
+| 2,000 | 5/5 | 2,000 | 0.79 | 5/5 |
+| 5,000 | 5/5 | 5,000 | 0.43 | 5/5 |
+| 10,000 | 5/5 | 10,000 | 0.38 | 5/5 |
+| 15,000 | 5/5 | 15,000 | 1.40 | 5/5 |
+| 20,000 | 5/5 | 20,000 | 1.49 | 5/5 |
+| 30,000 | 5/5 | 30,000 | 1.86 | 5/5 |
+| 40,000 | 5/5 | 40,000 | 3.52 | 5/5 |
+| 60,000 | 5/5 | 59,999 | 8.20 | 0/5 |
+
 ## S3 summary: atomic vs non-atomic
 
 | Implementation | M1 over-admission (median) |
@@ -53,9 +124,20 @@ Each cell is the median over runs with a 95% bootstrap confidence interval of th
 | lua_token_bucket | -0.05% |
 | non_atomic_get_set | +3257.53% |
 
+## S4 summary: latency by implementation (open loop)
+
+| Implementation | p50 (ms) | p99 (ms) | p99.9 (ms) | Redis calls / req | Runs meeting SLO |
+| --- | --- | --- | --- | --- | --- |
+| lua_token_bucket | 0.090 | 0.801 | 3.203 | 1.00 | all |
+| naive_incr_fixed_window | 0.074 | 0.417 | 1.974 | 1.17 | all |
+| non_atomic_get_set | 0.119 | 0.324 | 2.249 | 2.00 | all |
+
 ## Limitations
 
-- \* Closed-loop latency suffers coordinated omission. It is reported for information only; M4 latency claims need the open-loop (constant arrival rate) scenarios, which are not built yet.
+- \* Closed-loop latency (S2/S3 only) suffers coordinated omission and is for information only. S4 and S5 are open loop: latency is measured from each request's intended send time.
+- Client, load generator and Redis share one 4-core machine, so the generator competes with Redis for CPU; latency and knee figures are not representative of a networked deployment. A run is invalid (fails) if the generator does not hold 99% of the offered rate.
+- S4/S5 use a limit that never rejects, so every request does the full limiter work; this measures decision latency, not rejection behaviour. Warmup is 5 s (S4) and 2 s per step (S5), shorter than the PRD's 30 s.
+- The S4 SLO (p99 < 5 ms) is applied to every implementation; baselines failing it is a result, not a bug.
 - Client and Redis share one machine here, so absolute numbers are not representative of a networked deployment.
 - The non-atomic baseline's over-admission depends strongly on concurrency (here 500 closed-loop clients with no think time); treat the size of the number as an upper-end demonstration of the race, not a typical rate.
 - M1 ideal uses T measured from just before the first request to after the last response, so it is slightly generous to the limiter (a fraction of a token at these rates).

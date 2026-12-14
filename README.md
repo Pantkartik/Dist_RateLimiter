@@ -7,6 +7,8 @@ from a command. See `docs/ALGORITHMS.md` for the algorithms and complexity.
 
 - Milestone 1: core in-process algorithms (done).
 - Milestone 2: Redis Lua token bucket, two baselines, benchmark harness for S2 and S3 (done).
+- Milestone 3: open-loop (constant arrival rate) latency scenarios S4 and S5, so M4/M5 numbers are free of
+  coordinated omission (done).
 - Not started: local L1 cache, consistent hashing, middleware, metrics endpoint, chaos tests, CI
   benchmark gate, AWS deployment.
 
@@ -17,7 +19,7 @@ Requires JDK 21, Gradle 8, Python 3 and `redis-server` on PATH.
 ```
 make test                     # unit, property and Redis integration tests, plus analysis tests
 make bench SCENARIO=S3        # 5 runs x 10 s, raw JSON into results/
-make bench-all                # S2 and S3
+make bench-all                # S2, S3, S4 and S5 (about 15 minutes)
 make report                   # results/*.json -> docs/BENCHMARKS.md (median, 95% bootstrap CI)
 ```
 
