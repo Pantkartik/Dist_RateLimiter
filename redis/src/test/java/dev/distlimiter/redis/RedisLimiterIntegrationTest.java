@@ -2,6 +2,8 @@ package dev.distlimiter.redis;
 
 import dev.distlimiter.core.Decision;
 import dev.distlimiter.core.RateLimitConfig;
+import dev.distlimiter.core.l1.L1CachedRateLimiter;
+import dev.distlimiter.core.l1.L1Config;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import redis.clients.jedis.Jedis;
@@ -75,6 +77,34 @@ class RedisLimiterIntegrationTest {
     }
 
     @Test
+    void acquireTakesUpToMaxButNeverLessThanMin() {
+        var l = lua(1, 10); // burst 10, refill negligible during the test
+        var g = l.acquire("k", 2, 6);
+        assertEquals(6, g.granted(), "plenty available: the max is granted");
+        g = l.acquire("k", 2, 6);
+        assertEquals(4, g.granted(), "only 4 left: grant what is there, at least min");
+        assertEquals(0, g.remaining());
+        g = l.acquire("k", 2, 6);
+        assertEquals(0, g.granted());
+        assertTrue(g.retryAfterMs() > 0);
+    }
+
+    @Test
+    void acquireWithTooFewAvailableTakesNothing() {
+        var l = lua(1, 10);
+        assertEquals(9, l.acquire("k", 9, 9).granted());
+        var g = l.acquire("k", 3, 5); // 1 left < min 3
+        assertEquals(0, g.granted());
+        assertEquals(1, l.acquire("k", 1, 1).granted(), "the denied call consumed nothing");
+    }
+
+    @Test
+    void acquireMaxIsClampedToBurst() {
+        var l = lua(1, 5);
+        assertEquals(5, l.acquire("k", 1, 1000).granted());
+    }
+
+    @Test
     void bucketKeyGetsTtlSoIdleKeysExpire() {
         var l = lua(10, 10); // full in 1 s => ttl about 2 s
         l.tryAcquire("k");
@@ -118,6 +148,29 @@ class RedisLimiterIntegrationTest {
         double ideal = burst + rate * seconds;
         assertTrue(admitted.get() <= Math.ceil(ideal) + 1, "admitted " + admitted + " > ideal " + ideal);
         assertTrue(admitted.get() >= burst, "burst must be admitted");
+    }
+
+    @Test
+    void l1CacheOverRedisStaysWithinTheIdealAndCutsRedisCalls() throws Exception {
+        long burst = 200, rate = 100;
+        var redis = lua(rate, burst);
+        var l1 = new L1CachedRateLimiter(redis, L1Config.of(10, Duration.ofMillis(200)),
+                dev.distlimiter.core.Clock.system());
+        AtomicInteger admitted = new AtomicInteger();
+        long start = System.nanoTime();
+        try (ExecutorService ex = Executors.newFixedThreadPool(64)) {
+            var fs = IntStream.range(0, 64).mapToObj(i -> ex.submit(() -> {
+                for (int n = 0; n < 200; n++) if (l1.tryAcquire("hot").allowed()) admitted.incrementAndGet();
+            })).toList();
+            for (var f : fs) f.get();
+        }
+        double seconds = (System.nanoTime() - start) / 1e9;
+        double ideal = burst + rate * seconds;
+        assertTrue(admitted.get() <= Math.ceil(ideal) + 1, "cache admitted " + admitted + " > ideal " + ideal);
+        assertTrue(admitted.get() >= burst * 0.5, "cache must not strand most of the burst, admitted " + admitted);
+        var s = l1.stats();
+        assertTrue(s.hitRatio() > 0.5, "hit ratio " + s.hitRatio());
+        assertTrue(redis.redisCalls() < s.decisions() / 2, redis.redisCalls() + " redis calls for " + s.decisions());
     }
 
     @Test

@@ -49,7 +49,7 @@ class ResilientRateLimiterTest {
 
     @Test
     void failOpenAllowsWhileDownAndFailClosedDenies() {
-        for (FailPolicy p : FailPolicy.values()) {
+        for (FailPolicy p : new FailPolicy[]{FailPolicy.FAIL_OPEN, FailPolicy.FAIL_CLOSED}) {
             var d = new Switchable();
             d.down.set(true);
             var l = limiter(d, p, 3, new TestClock());
@@ -244,6 +244,52 @@ class ResilientRateLimiterTest {
         assertTrue(d.calls.get() <= 5 + threads, "delegate calls: " + d.calls.get());
         assertEquals(32_000, l.stats().fallbackAllowed());
         assertEquals(CircuitBreaker.State.OPEN, l.state());
+    }
+
+    @Test
+    void localFallbackEnforcesTheRuleInProcessWhileTheStoreIsDown() {
+        var d = new Switchable();
+        d.down.set(true);
+        var c = new TestClock();
+        // Local rule: burst of 3, then 1 token per second.
+        var local = new dev.distlimiter.core.algo.TokenBucketLimiter(
+                new dev.distlimiter.core.RateLimitConfig(1, Duration.ofSeconds(1), 3), c::nanoTime);
+        var l = new ResilientRateLimiter(
+                (dev.distlimiter.core.TokenSource) (k, min, max) -> d.tryAcquire(k, min).allowed()
+                        ? dev.distlimiter.core.TokenSource.Grant.of(min, 1)
+                        : dev.distlimiter.core.TokenSource.Grant.none(1),
+                new ResilienceConfig(FailPolicy.LOCAL_FALLBACK, 2, OPEN, null), c, local);
+        int allowed = 0;
+        for (int i = 0; i < 100; i++) if (l.tryAcquire("k").allowed()) allowed++;
+        assertEquals(3, allowed, "bounded by the local bucket, unlike FAIL_OPEN which would admit 100");
+        c.advance(Duration.ofSeconds(2));
+        int more = 0;
+        for (int i = 0; i < 100; i++) if (l.tryAcquire("k").allowed()) more++;
+        assertEquals(2, more, "local bucket refills at its own rate");
+        var s = l.stats();
+        assertEquals(5, s.fallbackAllowed());
+        assertEquals(195, s.fallbackDenied());
+    }
+
+    @Test
+    void fallbackLimiterIsRequiredForLocalFallbackOnly() {
+        var d = new Switchable();
+        var c = new TestClock();
+        assertThrows(IllegalArgumentException.class, () -> new ResilientRateLimiter(d,
+                new ResilienceConfig(FailPolicy.LOCAL_FALLBACK, 1, OPEN, null), c));
+        assertThrows(IllegalArgumentException.class, () -> new ResilientRateLimiter(
+                (dev.distlimiter.core.TokenSource) (k, min, max) -> dev.distlimiter.core.TokenSource.Grant.of(min, 0),
+                new ResilienceConfig(FailPolicy.FAIL_OPEN, 1, OPEN, null), c, d));
+    }
+
+    @Test
+    void failOpenFallbackGrantsOnlyTheMinimumNeverABatch() {
+        var c = new TestClock();
+        var l = new ResilientRateLimiter((dev.distlimiter.core.TokenSource) (k, min, max) -> {
+            throw new IllegalStateException("down");
+        }, new ResilienceConfig(FailPolicy.FAIL_OPEN, 1, OPEN, null), c, null);
+        var g = l.acquire("k", 2, 50);
+        assertEquals(2, g.granted());
     }
 
     @Test

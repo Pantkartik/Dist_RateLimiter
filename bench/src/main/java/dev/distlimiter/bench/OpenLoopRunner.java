@@ -26,10 +26,15 @@ import java.util.concurrent.locks.LockSupport;
  */
 final class OpenLoopRunner {
 
-    record Config(double rate, double durationSeconds, double warmupSeconds, int keys, long seed) {
+    /** @param hotFraction share of requests sent to the single key "hot"; the rest spread uniformly over {@code keys} */
+    record Config(double rate, double durationSeconds, double warmupSeconds, int keys, long seed, double hotFraction) {
         Config {
-            if (rate <= 0 || durationSeconds <= 0 || warmupSeconds < 0 || keys <= 0)
+            if (rate <= 0 || durationSeconds <= 0 || warmupSeconds < 0 || keys <= 0 || hotFraction < 0 || hotFraction > 1)
                 throw new IllegalArgumentException("invalid open-loop config");
+        }
+
+        Config(double rate, double durationSeconds, double warmupSeconds, int keys, long seed) {
+            this(rate, durationSeconds, warmupSeconds, keys, seed, 0);
         }
     }
 
@@ -46,6 +51,16 @@ final class OpenLoopRunner {
     private static final long MAX_US = 600_000_000L; // 10 minutes in microseconds
 
     static Result run(RateLimiter limiter, Config cfg) throws InterruptedException {
+        return run(limiter, cfg, limiter instanceof RedisCounted rc ? rc : null, java.util.Map::of);
+    }
+
+    /**
+     * @param redisCalls source of the Redis call count when the limiter under test is not itself the Redis client
+     *                   (for example a cache in front of it); may be null
+     * @param extra      extra metrics read after the run (for example cache hit ratio)
+     */
+    static Result run(RateLimiter limiter, Config cfg, RedisCounted redisCalls,
+                      java.util.function.Supplier<Map<String, Object>> extra) throws InterruptedException {
         long total = (long) Math.ceil((cfg.warmupSeconds() + cfg.durationSeconds()) * cfg.rate());
         long warmupCount = (long) Math.ceil(cfg.warmupSeconds() * cfg.rate());
         double nanosPerRequest = 1e9 / cfg.rate();
@@ -71,7 +86,7 @@ final class OpenLoopRunner {
             }
             boolean measured = i >= warmupCount;
             if (measured) lag.recordValue(Math.min(MAX_US, (System.nanoTime() - intended) / 1000L));
-            String key = "k" + rnd.nextInt(cfg.keys());
+            String key = rnd.nextDouble() < cfg.hotFraction() ? "hot" : "k" + rnd.nextInt(cfg.keys());
             ex.execute(() -> {
                 boolean failed = false;
                 try {
@@ -108,9 +123,10 @@ final class OpenLoopRunner {
         m.put("M4_p999_ms", latency.getValueAtPercentile(99.9) / 1000.0);
         m.put("M4_max_ms", latency.getMaxValue() / 1000.0);
         m.put("dispatch_lag_p99_ms", lag.getValueAtPercentile(99) / 1000.0);
-        if (limiter instanceof RedisCounted rc) {
-            m.put("M6_redis_calls_per_req", (double) rc.redisCalls() / (total + 0.0));
+        if (redisCalls != null) {
+            m.put("M6_redis_calls_per_req", (double) redisCalls.redisCalls() / (total + 0.0));
         }
+        m.putAll(extra.get());
         return new Result(measuredCount, totalErrors, achieved, m);
     }
 }

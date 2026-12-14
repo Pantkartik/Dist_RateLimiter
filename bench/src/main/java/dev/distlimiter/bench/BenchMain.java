@@ -3,9 +3,14 @@ package dev.distlimiter.bench;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import dev.distlimiter.core.RateLimitConfig;
+import dev.distlimiter.core.Clock;
 import dev.distlimiter.core.RateLimiter;
+import dev.distlimiter.core.TokenSource;
+import dev.distlimiter.core.l1.L1CachedRateLimiter;
+import dev.distlimiter.core.l1.L1Config;
 import dev.distlimiter.redis.NaiveFixedWindowLimiter;
 import dev.distlimiter.redis.NonAtomicTokenBucketLimiter;
+import dev.distlimiter.redis.RedisCounted;
 import dev.distlimiter.redis.RedisTokenBucketLimiter;
 import redis.clients.jedis.Jedis;
 import redis.clients.jedis.JedisPool;
@@ -21,6 +26,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 
 /**
  * Usage: BenchMain --scenario S2|S3|S4|S5 [--runs 5] [--out results] [--redis host:port] [options]
@@ -29,7 +36,9 @@ import java.util.UUID;
  * S2/S3 (concurrent single key, closed loop):  --clients 500 --duration 10 --limit 1000 --burst 1000
  * S4 (steady open loop, many keys):            --rate 5000 --duration 20 --warmup 5 --keys 1000 --seed 1
  * S5 (open-loop step load, finds the knee):    --rates 2000,5000,10000,... --step-duration 8 --step-warmup 2
- * S4/S5 common:                                --slo-p99-ms 5 --max-error-rate 0.001 --algorithms a,b
+ * S6 (open loop, one hot key, L1 cache vs none): --rate 5000 --hot-fraction 0.8 --limit 10000 --l1-batch 100 --l1-ttl-ms 50
+ * any scenario:                              --label NAME (result file/scenario name, e.g. S6b for a variant)
+ * S4/S5/S6 common:                             --slo-p99-ms 5 --max-error-rate 0.001 --algorithms a,b
  * </pre>
  * Writes one JSON file per run and algorithm (schema: PRD 7.2.1 plus algorithm/pass fields).
  */
@@ -38,6 +47,7 @@ public final class BenchMain {
     static final String LUA = "lua_token_bucket";
     static final String NON_ATOMIC = "non_atomic_get_set";
     static final String NAIVE_FIXED = "naive_incr_fixed_window";
+    static final String L1_LUA = "l1_lua_token_bucket";
 
     private static final double WINDOW_SECONDS = 1.0;
     private static final double LUA_MAX_EPSILON = 0.01;       // S2/S3 pass criterion for the Lua limiter
@@ -81,12 +91,14 @@ public final class BenchMain {
 
     private boolean run(String scenario) throws Exception {
         Files.createDirectories(out);
+        String label = a.getOrDefault("label", scenario); // names the result files and the scenario field
         return switch (scenario) {
-            case "S2" -> closedLoopSingleKey(scenario, algos(LUA));
-            case "S3" -> closedLoopSingleKey(scenario, algos(NON_ATOMIC + "," + LUA));
-            case "S4" -> steady(scenario, algos(LUA + "," + NAIVE_FIXED + "," + NON_ATOMIC));
-            case "S5" -> stepLoad(scenario, algos(LUA));
-            default -> throw new IllegalArgumentException("unsupported scenario " + scenario + " (S2, S3, S4, S5)");
+            case "S2" -> closedLoopSingleKey(label, algos(LUA + "," + L1_LUA));
+            case "S3" -> closedLoopSingleKey(label, algos(NON_ATOMIC + "," + LUA));
+            case "S4" -> steady(label, algos(LUA + "," + NAIVE_FIXED + "," + NON_ATOMIC));
+            case "S5" -> stepLoad(label, algos(LUA));
+            case "S6" -> hotKey(label, algos(LUA + "," + L1_LUA));
+            default -> throw new IllegalArgumentException("unsupported scenario " + scenario + " (S2, S3, S4, S5, S6)");
         };
     }
 
@@ -94,12 +106,51 @@ public final class BenchMain {
         return Arrays.asList(a.getOrDefault("algorithms", defaults).split(","));
     }
 
-    private RateLimiter newLimiter(String algo, RateLimitConfig cfg) {
+    /** A limiter under test plus what the harness needs to read from it afterwards. */
+    private record Built(RateLimiter limiter, RedisCounted redisCalls, Supplier<Map<String, Object>> extra) {}
+
+    private Built build(String algo, RateLimitConfig cfg) {
         String prefix = "bench:" + UUID.randomUUID() + ":";
         return switch (algo) {
-            case LUA -> new RedisTokenBucketLimiter(pool, cfg, prefix);
-            case NON_ATOMIC -> new NonAtomicTokenBucketLimiter(pool, cfg, prefix);
-            case NAIVE_FIXED -> new NaiveFixedWindowLimiter(pool, cfg, prefix);
+            case LUA -> {
+                var r = new RedisTokenBucketLimiter(pool, cfg, prefix);
+                yield new Built(r, r, Map::of);
+            }
+            case L1_LUA -> {
+                var r = new RedisTokenBucketLimiter(pool, cfg, prefix);
+                // Count the hot key's decisions and its store calls separately, so the hot key's own hit ratio can be
+                // reported next to the overall one (cold-key traffic can never be served from a reserve).
+                AtomicLong hotDecisions = new AtomicLong();
+                AtomicLong hotSourceCalls = new AtomicLong();
+                TokenSource counting = (key, min, max) -> {
+                    if (key.equals("hot")) hotSourceCalls.incrementAndGet();
+                    return r.acquire(key, min, max);
+                };
+                var l1 = new L1CachedRateLimiter(counting, L1Config.of(Integer.parseInt(a.getOrDefault("l1-batch", "100")),
+                        Duration.ofMillis(Long.parseLong(a.getOrDefault("l1-ttl-ms", "50")))), Clock.system());
+                RateLimiter outer = (key, permits) -> {
+                    if (key.equals("hot")) hotDecisions.incrementAndGet();
+                    return l1.tryAcquire(key, permits);
+                };
+                yield new Built(outer, r, () -> {
+                    var s = l1.stats();
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("M7_l1_hit_ratio", s.hitRatio());
+                    long hd = hotDecisions.get();
+                    if (hd > 0) m.put("hot_key_hit_ratio", 1.0 - (double) hotSourceCalls.get() / hd);
+                    m.put("l1_permits_fetched", s.permitsFetched());
+                    m.put("l1_permits_expired", s.permitsExpired());
+                    return m;
+                });
+            }
+            case NON_ATOMIC -> {
+                var r = new NonAtomicTokenBucketLimiter(pool, cfg, prefix);
+                yield new Built(r, r, Map::of);
+            }
+            case NAIVE_FIXED -> {
+                var r = new NaiveFixedWindowLimiter(pool, cfg, prefix);
+                yield new Built(r, r, Map::of);
+            }
             default -> throw new IllegalArgumentException("unknown algorithm " + algo);
         };
     }
@@ -116,11 +167,12 @@ public final class BenchMain {
         for (String algo : algorithms) {
             for (int run = 1; run <= runs; run++) {
                 RateLimitConfig cfg = new RateLimitConfig(limit, Duration.ofMillis((long) (WINDOW_SECONDS * 1000)), burst);
-                RateLimiter limiter = newLimiter(algo, cfg);
-                limiter.tryAcquire("warm"); // load script / warm connection on a different key
-                var r = ConcurrentKeyScenario.run(limiter, "hot", clients, duration, limit, WINDOW_SECONDS, burst);
-                boolean pass = algo.equals(LUA) ? r.overAdmission() <= LUA_MAX_EPSILON
-                        : r.overAdmission() > BASELINE_MIN_EPSILON;
+                Built built = build(algo, cfg);
+                built.limiter().tryAcquire("warm"); // load script / warm connection on a different key
+                var r = ConcurrentKeyScenario.run(built.limiter(), built.redisCalls(), built.extra(), "hot", clients,
+                        duration, limit, WINDOW_SECONDS, burst);
+                boolean atomic = algo.equals(LUA) || algo.equals(L1_LUA);
+                boolean pass = atomic ? r.overAdmission() <= LUA_MAX_EPSILON : r.overAdmission() > BASELINE_MIN_EPSILON;
                 allPass &= pass;
                 Map<String, Object> config = baseConfig(algo, limit, burst);
                 config.put("clients", clients);
@@ -149,9 +201,10 @@ public final class BenchMain {
         boolean allPass = true;
         for (String algo : algorithms) {
             for (int run = 1; run <= runs; run++) {
-                RateLimiter limiter = newLimiter(algo, openLoopLimiterConfig());
-                limiter.tryAcquire("warm");
-                var r = OpenLoopRunner.run(limiter, new OpenLoopRunner.Config(rate, duration, warmup, keys, seed + run));
+                Built built = build(algo, openLoopLimiterConfig());
+                built.limiter().tryAcquire("warm");
+                var r = OpenLoopRunner.run(built.limiter(), new OpenLoopRunner.Config(rate, duration, warmup, keys, seed + run),
+                        built.redisCalls(), built.extra());
                 boolean pass = meets(r, rate, slo, maxErr);
                 allPass &= pass;
                 Map<String, Object> config = openLoopConfig(algo, rate, duration, warmup, keys, seed + run, slo, maxErr);
@@ -159,6 +212,56 @@ public final class BenchMain {
                 System.out.printf("%s %-24s run %d/%d  rate=%.0f achieved=%.0f p50=%.2f p99=%.2f p99.9=%.2f ms err=%.3f%%  %s%n",
                         scenario, algo, run, runs, rate, r.achievedRps(), (double) r.metrics().get("M4_p50_ms"),
                         r.p99Ms(), (double) r.metrics().get("M4_p999_ms"), r.errorRate() * 100, pass ? "PASS" : "FAIL");
+            }
+        }
+        return allPass;
+    }
+
+    // ---- S6 ----
+
+    /** Open loop with a hot key: where an L1 cache should cut Redis calls (M6) and keep most decisions local (M7). */
+    private boolean hotKey(String scenario, List<String> algorithms) throws Exception {
+        int runs = Integer.parseInt(a.getOrDefault("runs", "5"));
+        double rate = Double.parseDouble(a.getOrDefault("rate", "5000"));
+        double duration = Double.parseDouble(a.getOrDefault("duration", "20"));
+        double warmup = Double.parseDouble(a.getOrDefault("warmup", "5"));
+        int keys = Integer.parseInt(a.getOrDefault("keys", "1000"));
+        double hotFraction = Double.parseDouble(a.getOrDefault("hot-fraction", "0.8"));
+        long limit = Long.parseLong(a.getOrDefault("limit", "10000"));
+        long seed = Long.parseLong(a.getOrDefault("seed", "1"));
+        double slo = Double.parseDouble(a.getOrDefault("slo-p99-ms", "5"));
+        double maxErr = Double.parseDouble(a.getOrDefault("max-error-rate", "0.001"));
+        boolean allPass = true;
+        for (String algo : algorithms) {
+            for (int run = 1; run <= runs; run++) {
+                RateLimitConfig cfg = new RateLimitConfig(limit, Duration.ofMillis((long) (WINDOW_SECONDS * 1000)), limit);
+                Built built = build(algo, cfg);
+                built.limiter().tryAcquire("warm");
+                var r = OpenLoopRunner.run(built.limiter(),
+                        new OpenLoopRunner.Config(rate, duration, warmup, keys, seed + run, hotFraction),
+                        built.redisCalls(), built.extra());
+                double calls = (double) r.metrics().get("M6_redis_calls_per_req");
+                boolean cached = algo.equals(L1_LUA);
+                double hit = cached ? (double) r.metrics().get("M7_l1_hit_ratio") : 0;
+                double hotHit = cached ? (double) r.metrics().getOrDefault("hot_key_hit_ratio", 0.0) : 0;
+                // PRD S6 (L1 hit > 80%) is judged on the hot key's own hit ratio: the (1 - hotFraction) share of cold
+                // keys cannot be served from a reserve, so the overall ratio is capped at hotFraction. The uncached
+                // implementation is the baseline and only has to meet the latency SLO.
+                boolean pass = meets(r, rate, slo, maxErr) && (!cached || hotHit > 0.80);
+                allPass &= pass;
+                Map<String, Object> config = openLoopConfig(algo, rate, duration, warmup, keys, seed + run, slo, maxErr);
+                config.put("limit", limit);
+                config.put("burst", limit);
+                config.put("hot_fraction", hotFraction);
+                if (cached) {
+                    config.put("l1_batch", Integer.parseInt(a.getOrDefault("l1-batch", "100")));
+                    config.put("l1_ttl_ms", Long.parseLong(a.getOrDefault("l1-ttl-ms", "50")));
+                }
+                write(scenario, algo, run, config, r.metrics(), pass, null);
+                System.out.printf("%s %-24s run %d/%d  p50=%.2f p99=%.2f ms  redis calls/req=%.3f%s  err=%.3f%%  %s%n",
+                        scenario, algo, run, runs, (double) r.metrics().get("M4_p50_ms"), r.p99Ms(), calls,
+                        cached ? String.format("  L1 hit=%.1f%% (hot key %.1f%%)", hit * 100, hotHit * 100) : "",
+                        r.errorRate() * 100, pass ? "PASS" : "FAIL");
             }
         }
         return allPass;
@@ -183,9 +286,10 @@ public final class BenchMain {
                 double knee = 0;
                 boolean broke = false;
                 for (double rate : rates) {
-                    RateLimiter limiter = newLimiter(algo, openLoopLimiterConfig()); // fresh keys and counters per step
-                    limiter.tryAcquire("warm");
-                    var r = OpenLoopRunner.run(limiter, new OpenLoopRunner.Config(rate, stepDuration, stepWarmup, keys, seed + run));
+                    Built built = build(algo, openLoopLimiterConfig()); // fresh keys and counters per step
+                    built.limiter().tryAcquire("warm");
+                    var r = OpenLoopRunner.run(built.limiter(), new OpenLoopRunner.Config(rate, stepDuration, stepWarmup, keys, seed + run),
+                            built.redisCalls(), built.extra());
                     boolean ok = meets(r, rate, slo, maxErr);
                     Map<String, Object> step = new LinkedHashMap<>(r.metrics());
                     step.put("meets_slo", ok);

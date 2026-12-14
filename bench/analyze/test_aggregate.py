@@ -51,5 +51,18 @@ class AggregateTest(unittest.TestCase):
         self.assertIn("rates=[100, 200]", text)
 
 
+    def test_s6_summary_lists_hot_key_hit_ratio(self):
+        def s6(algo, extra):
+            r = run("S6", algo, 0.0)
+            r["config"]["hot_fraction"] = 0.8
+            r["metrics"] = {"M4_p50_ms": 0.1, "M4_p99_ms": 1.0, "M6_redis_calls_per_req": 0.2, **extra}
+            return r
+        text = aggregate.render(aggregate.summarise([
+            s6("lua", {}), s6("l1", {"M7_l1_hit_ratio": 0.79, "hot_key_hit_ratio": 0.99})]))
+        self.assertIn("S6 summary", text)
+        self.assertIn("99.0%", text)
+        self.assertIn("n/a", text)
+
+
 if __name__ == "__main__":
     unittest.main()

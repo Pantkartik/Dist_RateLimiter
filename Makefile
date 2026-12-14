@@ -30,6 +30,8 @@ bench-all:
 	$(MAKE) bench SCENARIO=S3
 	$(MAKE) bench SCENARIO=S4 DURATION=20
 	$(MAKE) bench SCENARIO=S5
+	$(MAKE) bench SCENARIO=S6 DURATION=20
+	$(MAKE) bench SCENARIO=S6 DURATION=20 BENCH_ARGS='--hot-fraction 0.95 --label S6b'
 
 report:
 	python3 bench/analyze/aggregate.py --results $(RESULTS) --out docs/BENCHMARKS.md
