@@ -1,0 +1,4 @@
+{
+  "app": "gradle -q -p .. :infra:run",
+  "context": {}
+}
