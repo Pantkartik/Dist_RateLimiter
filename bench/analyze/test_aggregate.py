@@ -64,5 +64,22 @@ class AggregateTest(unittest.TestCase):
         self.assertIn("n/a", text)
 
 
+    def test_s8_renders_a_single_comparison_table(self):
+        def s8(algo, vnodes, add, ok=True):
+            r = run("S8", algo, 0.0, ok=ok)
+            r["config"].update({"nodes": 8, "vnodes": vnodes, "keys": 1000})
+            r["metrics"] = {"M10_key_movement_add": add, "M10_relative_error_add": 0.01,
+                            "M10_key_movement_remove": add, "M10_relative_error_remove": 0.02,
+                            "balance_max_over_mean": 1.05}
+            return r
+        runs = [s8("consistent_hash_n8_v1024", 1024, 0.111, i != 2) for i in range(3)] + [s8("modulo_hash_n8", 0, 0.88)]
+        text = aggregate.render(aggregate.summarise(runs))
+        self.assertIn("S8: key movement on resharding", text)
+        self.assertIn("| consistent | 8 | 1024 |", text)
+        self.assertIn("| 2/3 |", text)
+        self.assertIn("| modulo | 8 | n/a |", text)
+        self.assertNotIn("## S8: consistent_hash", text)
+
+
 if __name__ == "__main__":
     unittest.main()

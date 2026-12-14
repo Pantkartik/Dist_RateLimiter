@@ -8,6 +8,7 @@ import dev.distlimiter.core.RateLimiter;
 import dev.distlimiter.core.TokenSource;
 import dev.distlimiter.core.l1.L1CachedRateLimiter;
 import dev.distlimiter.core.l1.L1Config;
+import dev.distlimiter.core.shard.ConsistentHashRing;
 import dev.distlimiter.redis.NaiveFixedWindowLimiter;
 import dev.distlimiter.redis.NonAtomicTokenBucketLimiter;
 import dev.distlimiter.redis.RedisCounted;
@@ -37,6 +38,7 @@ import java.util.function.Supplier;
  * S4 (steady open loop, many keys):            --rate 5000 --duration 20 --warmup 5 --keys 1000 --seed 1
  * S5 (open-loop step load, finds the knee):    --rates 2000,5000,10000,... --step-duration 8 --step-warmup 2
  * S6 (open loop, one hot key, L1 cache vs none): --rate 5000 --hot-fraction 0.8 --limit 10000 --l1-batch 100 --l1-ttl-ms 50
+ * S8 (key movement on resharding, no Redis use): --nodes 4,8,16 --vnodes 16,64,256,1024 --keys 200000 --seed 1
  * any scenario:                              --label NAME (result file/scenario name, e.g. S6b for a variant)
  * S4/S5/S6 common:                             --slo-p99-ms 5 --max-error-rate 0.001 --algorithms a,b
  * </pre>
@@ -98,7 +100,8 @@ public final class BenchMain {
             case "S4" -> steady(label, algos(LUA + "," + NAIVE_FIXED + "," + NON_ATOMIC));
             case "S5" -> stepLoad(label, algos(LUA));
             case "S6" -> hotKey(label, algos(LUA + "," + L1_LUA));
-            default -> throw new IllegalArgumentException("unsupported scenario " + scenario + " (S2, S3, S4, S5, S6)");
+            case "S8" -> reshard(label);
+            default -> throw new IllegalArgumentException("unsupported scenario " + scenario + " (S2, S3, S4, S5, S6, S8)");
         };
     }
 
@@ -262,6 +265,57 @@ public final class BenchMain {
                         scenario, algo, run, runs, (double) r.metrics().get("M4_p50_ms"), r.p99Ms(), calls,
                         cached ? String.format("  L1 hit=%.1f%% (hot key %.1f%%)", hit * 100, hotHit * 100) : "",
                         r.errorRate() * 100, pass ? "PASS" : "FAIL");
+            }
+        }
+        return allPass;
+    }
+
+    // ---- S8 ----
+
+    /** The vnode count recommended as the default; only this configuration (and the baseline) gates the exit code. */
+    private static final int GATE_VNODES = ConsistentHashRing.DEFAULT_VNODES;
+    private static final double MAX_RELATIVE_ERROR = 0.10; // PRD M10: within 10% of ideal
+
+    private boolean reshard(String scenario) throws Exception {
+        int runs = Integer.parseInt(a.getOrDefault("runs", "5"));
+        int keys = Integer.parseInt(a.getOrDefault("keys", "200000"));
+        long seed = Long.parseLong(a.getOrDefault("seed", "1"));
+        int[] nodeCounts = Arrays.stream(a.getOrDefault("nodes", "4,8,16").split(",")).mapToInt(Integer::parseInt).toArray();
+        int[] vnodeCounts = Arrays.stream(a.getOrDefault("vnodes", "16,64,256,1024").split(",")).mapToInt(Integer::parseInt).toArray();
+        boolean allPass = true;
+        for (int nodes : nodeCounts) {
+            List<int[]> variants = new ArrayList<>();
+            variants.add(new int[]{0}); // 0 = modulo baseline
+            for (int v : vnodeCounts) variants.add(new int[]{v});
+            for (int[] variant : variants) {
+                int vnodes = variant[0];
+                boolean consistent = vnodes > 0;
+                String algo = consistent ? "consistent_hash_n" + nodes + "_v" + vnodes : "modulo_hash_n" + nodes;
+                for (int run = 1; run <= runs; run++) {
+                    var r = ReshardScenario.run(consistent, nodes, Math.max(vnodes, 1), keys, seed, run);
+                    double errAdd = (double) r.metrics().get("M10_relative_error_add");
+                    double errRemove = (double) r.metrics().get("M10_relative_error_remove");
+                    boolean pass = consistent
+                            ? Math.abs(errAdd) <= MAX_RELATIVE_ERROR && Math.abs(errRemove) <= MAX_RELATIVE_ERROR
+                            : (double) r.metrics().get("M10_key_movement_add") > 2 * (double) r.metrics().get("M10_ideal_add");
+                    if (!consistent || vnodes == GATE_VNODES) allPass &= pass;
+                    Map<String, Object> config = new LinkedHashMap<>();
+                    config.put("algorithm", algo);
+                    config.put("nodes", nodes);
+                    config.put("vnodes", consistent ? vnodes : 0);
+                    config.put("keys", keys);
+                    config.put("seed", seed);
+                    config.put("loop", "none");
+                    config.put("max_relative_error", MAX_RELATIVE_ERROR);
+                    write(scenario, algo, run, config, r.metrics(), pass, null);
+                    if (run == runs) {
+                        System.out.printf("%s %-26s add: moved=%.2f%% (ideal %.2f%%, err %+.1f%%)  remove: moved=%.2f%% (err %+.1f%%)  max/mean=%.2f  %s%n",
+                                scenario, algo, 100 * (double) r.metrics().get("M10_key_movement_add"),
+                                100 * (double) r.metrics().get("M10_ideal_add"), 100 * errAdd,
+                                100 * (double) r.metrics().get("M10_key_movement_remove"), 100 * errRemove,
+                                (double) r.metrics().get("balance_max_over_mean"), pass ? "PASS" : "n/a-or-FAIL");
+                    }
+                }
             }
         }
         return allPass;

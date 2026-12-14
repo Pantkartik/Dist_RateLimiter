@@ -111,3 +111,37 @@ the hot key's requests from memory and cuts Redis calls from 1.0 to 0.21 per req
 rarely repeated keys), so the PRD's "hit above 80% and under 0.2 Redis calls per request" holds for the 95% case
 but sits exactly at its floor (0.21) for the 80% case. In the closed-loop single-key test (S2) the cached limiter
 under-admitted by 0.01%, i.e. it did not over-admit.
+
+## Consistent hashing (milestone 6)
+
+`ConsistentHashRing` (own implementation, MurmurHash3 x64 checked against the reference for every tail length)
+places each node at `vnodes` points on a 64-bit ring; a key belongs to the first point at or after its hash.
+`ShardedTokenSource` routes each key to one shard (for example one Redis instance) through the ring, so a key's whole
+bucket lives on one shard and stays atomic there. `ModuloSharder` (`hash mod N`) is the baseline for comparison.
+
+| Property | Ring | Modulo |
+| --- | --- | --- |
+| Lookup | binary search over an immutable sorted array, no locks | O(1) |
+| Keys moved when a node joins | about 1/(N+1), and only to the new node (property-tested) | about N/(N+1) |
+| Keys moved when a node leaves | about 1/N, and only that node's keys (property-tested) | about (N-1)/N |
+| Load balance | spread shrinks about 1/sqrt(vnodes) | exact |
+| Routing depends on | the set of node ids only, not insertion order | the sorted node list |
+
+Measured (docs/BENCHMARKS.md, S8, 5 runs per row, 200,000 keys, node names and keys change every run):
+modulo hashing moves 80% / 89% / 94% of keys when a node joins a 4 / 8 / 16 node layout, against ideals of 20% /
+11.1% / 5.9%. The ring with 1024 vnodes moves 19.7% / 10.8% / 5.8%, within 10% of ideal in 5 of 5 runs for every N,
+with load max/mean of 1.03 to 1.05. With 256 vnodes the +-10% target failed in some runs (4/5 for N=8 and N=16), and
+with 16 to 64 it failed in most, so `ConsistentHashRing.DEFAULT_VNODES` is 1024 (16 nodes = 16,384 points).
+
+Trade-offs and limits:
+
+- Resharding does not migrate bucket state. A key that moves meets a full bucket on its new shard, so for about
+  1/N of the keys the limit is relaxed by up to one burst at the moment of the change; the old shard's entry expires by
+  TTL. The integration test (three real Redis instances) checks exactly this: moved keys get a fresh bucket, unmoved
+  keys keep their exhausted one. Copying buckets, or draining by routing to both rings for one TTL, would avoid it and
+  is not built.
+- Every limiter node must agree on shard membership; there is no membership protocol here (static or externally
+  managed list). Nodes that disagree briefly route the same key to different shards.
+- Failover to the next node on the ring (`nodesFor`) exists as a primitive but is not wired in; wrap each shard's
+  source in a `ResilientRateLimiter` for a breaker and fail policy per shard.
+- Not done: the PRD's comparison against Redis Cluster's own slot sharding.
