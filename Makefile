@@ -41,6 +41,9 @@ bench-all:
 	$(MAKE) bench SCENARIO=S9
 	$(MAKE) bench SCENARIO=S10
 	$(MAKE) bench SCENARIO=S11
+	$(MAKE) bench SCENARIO=S13
+	$(MAKE) bench SCENARIO=S13 BENCH_ARGS='--rate 20000 --label S13b'
+	$(MAKE) bench SCENARIO=S14
 	$(MAKE) bench SCENARIO=M2
 	$(MAKE) bench SCENARIO=M14
 	$(MAKE) bench SCENARIO=S1 RUNS=1

@@ -8,6 +8,7 @@ java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
 
 dependencies {
     implementation project(':redis')
+    implementation project(':spring')
     implementation 'org.hdrhistogram:HdrHistogram:2.2.2'
     implementation 'com.fasterxml.jackson.core:jackson-databind:2.17.2'
 }

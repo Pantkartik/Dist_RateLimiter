@@ -23,6 +23,10 @@ public final class RedisTokenBucketLimiter implements RateLimiter, TokenSource, 
 
     private static final String SCRIPT = loadScript();
 
+    static String script() {
+        return SCRIPT;
+    }
+
     private final JedisPool pool;
     private volatile RateLimitConfig config;
     private final String keyPrefix;
