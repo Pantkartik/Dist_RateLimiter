@@ -27,6 +27,9 @@ METRICS = [
     ("achieved_rps", "achieved rate (req/s)", "int"),
     ("error_rate", "error rate", "pct"),
     ("M6_redis_calls_per_req", "M6 Redis calls / req", "num"),
+    ("M7_l1_hit_ratio", "M7 L1 hit ratio (all requests)", "ratio"),
+    ("hot_key_hit_ratio", "M7 L1 hit ratio (hot key only)", "ratio"),
+    ("l1_permits_expired", "L1 permits lost to expiry", "int"),
     ("closed_loop_latency_p99_ms", "closed-loop p99 (ms)*", "num"),
     ("admitted", "admitted", "int"),
     ("ideal_admitted", "ideal admitted", "int"),
@@ -47,6 +50,8 @@ def bootstrap_ci(values, rng, resamples=BOOTSTRAP_RESAMPLES, alpha=0.05):
 def fmt(value, kind):
     if kind == "pct":
         return f"{value * 100:+.2f}%"
+    if kind == "ratio":
+        return f"{value * 100:.1f}%"
     if kind == "int":
         return f"{value:,.0f}"
     return f"{value:.3f}"
@@ -144,6 +149,21 @@ def render(summary):
             lines.append(f"| {algo} | {m['M4_p50_ms'][0]:.3f} | {m['M4_p99_ms'][0]:.3f} | {m['M4_p999_ms'][0]:.3f} | "
                          f"{m['M6_redis_calls_per_req'][0]:.2f} | {'all' if row['pass'] else 'not all'} |")
         lines.append("")
+    for scenario in sorted({sc for (sc, _a) in summary if sc.startswith("S6")}):
+        rows = {algo: row for (sc, algo), row in summary.items() if sc == scenario}
+        if len(rows) > 1:
+            cfg = next(iter(rows.values()))["config"]
+            lines += [f"## {scenario} summary: hot key with and without the L1 cache "
+                      f"({cfg.get('hot_fraction', 0) * 100:.0f}% of traffic on one key)", "",
+                      "| Implementation | Redis calls / req | L1 hit (all) | L1 hit (hot key) | p50 (ms) | p99 (ms) |",
+                      "| --- | --- | --- | --- | --- | --- |"]
+            for algo, row in rows.items():
+                m = row["metrics"]
+                allh = fmt(m["M7_l1_hit_ratio"][0], "ratio") if "M7_l1_hit_ratio" in m else "n/a"
+                hot = fmt(m["hot_key_hit_ratio"][0], "ratio") if "hot_key_hit_ratio" in m else "n/a"
+                lines.append(f"| {algo} | {m['M6_redis_calls_per_req'][0]:.3f} | {allh} | {hot} | "
+                             f"{m['M4_p50_ms'][0]:.3f} | {m['M4_p99_ms'][0]:.3f} |")
+            lines.append("")
     lines += ["## Limitations", "",
               "- \\* Closed-loop latency (S2/S3 only) suffers coordinated omission and is for information only. "
               "S4 and S5 are open loop: latency is measured from each request's intended send time.",
@@ -153,6 +173,12 @@ def render(summary):
               "- S4/S5 use a limit that never rejects, so every request does the full limiter work; this measures decision "
               "latency, not rejection behaviour. Warmup is 5 s (S4) and 2 s per step (S5), shorter than the PRD's 30 s.",
               "- The S4 SLO (p99 < 5 ms) is applied to every implementation; baselines failing it is a result, not a bug.",
+              "- S6: the PRD target (L1 hit > 80% and Redis calls < 0.2 per request) assumes the traffic that is not on the hot "
+              "key is cacheable too. Here the remaining traffic is spread over many keys that are each requested too rarely to "
+              "be cached, so the overall hit ratio cannot exceed the hot-key share and Redis calls per request cannot fall below "
+              "1 minus that share. The hot key's own hit ratio is the figure that isolates the cache.",
+              "- The L1 cache can under-admit (permits in a reserve are hidden from other nodes and are lost when a reserve "
+              "expires); it cannot over-admit. S2 over-admission for the cached limiter is a small negative number for that reason.",
               "- Client and Redis share one machine here, so absolute numbers are not representative of a networked deployment.",
               "- The non-atomic baseline's over-admission depends strongly on concurrency (here 500 closed-loop clients "
               "with no think time); treat the size of the number as an upper-end demonstration of the race, not a typical rate.",

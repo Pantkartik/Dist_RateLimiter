@@ -27,6 +27,13 @@ final class ConcurrentKeyScenario {
 
     static Result run(RateLimiter limiter, String key, int clients, double durationSeconds,
                       long limit, double windowSeconds, long burst) throws InterruptedException {
+        return run(limiter, limiter instanceof RedisCounted rc ? rc : null, java.util.Map::of, key, clients,
+                durationSeconds, limit, windowSeconds, burst);
+    }
+
+    static Result run(RateLimiter limiter, RedisCounted redisCalls,
+                      java.util.function.Supplier<Map<String, Object>> extra, String key, int clients,
+                      double durationSeconds, long limit, double windowSeconds, long burst) throws InterruptedException {
         AtomicLong admitted = new AtomicLong();
         AtomicLong attempts = new AtomicLong();
         List<Histogram> hists = new ArrayList<>();
@@ -79,9 +86,10 @@ final class ConcurrentKeyScenario {
         m.put("measured_seconds", seconds);
         m.put("closed_loop_latency_p50_ms", all.getValueAtPercentile(50) / 1000.0);
         m.put("closed_loop_latency_p99_ms", all.getValueAtPercentile(99) / 1000.0);
-        if (limiter instanceof RedisCounted rc) {
-            m.put("M6_redis_calls_per_req", (double) rc.redisCalls() / attempts.get());
+        if (redisCalls != null) {
+            m.put("M6_redis_calls_per_req", (double) redisCalls.redisCalls() / attempts.get());
         }
+        m.putAll(extra.get());
         return new Result(attempts.get(), admitted.get(), seconds, ideal, eps, m);
     }
 }

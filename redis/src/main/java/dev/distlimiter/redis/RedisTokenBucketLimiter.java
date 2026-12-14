@@ -3,6 +3,7 @@ package dev.distlimiter.redis;
 import dev.distlimiter.core.Decision;
 import dev.distlimiter.core.RateLimitConfig;
 import dev.distlimiter.core.RateLimiter;
+import dev.distlimiter.core.TokenSource;
 import redis.clients.jedis.Jedis;
 import redis.clients.jedis.JedisPool;
 import redis.clients.jedis.exceptions.JedisNoScriptException;
@@ -18,7 +19,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * Token bucket whose read-modify-write runs inside a single Redis Lua script, so concurrent
  * clients on any number of limiter nodes cannot lose updates. One Redis round trip per decision.
  */
-public final class RedisTokenBucketLimiter implements RateLimiter, RedisCounted {
+public final class RedisTokenBucketLimiter implements RateLimiter, TokenSource, RedisCounted {
 
     private static final String SCRIPT = loadScript();
 
@@ -41,10 +42,19 @@ public final class RedisTokenBucketLimiter implements RateLimiter, RedisCounted 
 
     @Override
     public Decision tryAcquire(String key, int permits) {
+        Grant g = acquire(key, permits, permits);
+        return g.isGranted() ? Decision.allow(g.remaining()) : Decision.deny(g.retryAfterMs());
+    }
+
+    /** One round trip: takes between {@code minPermits} and {@code maxPermits}, or nothing. */
+    @Override
+    public Grant acquire(String key, int minPermits, int maxPermits) {
         if (key == null) throw new IllegalArgumentException("key must not be null");
-        if (permits <= 0) throw new IllegalArgumentException("permits must be > 0");
+        if (minPermits <= 0) throw new IllegalArgumentException("permits must be > 0");
+        if (maxPermits < minPermits) throw new IllegalArgumentException("maxPermits must be >= minPermits");
         List<String> keys = List.of(keyPrefix + key);
-        List<String> args = List.of(staticArgs.get(0), staticArgs.get(1), staticArgs.get(2), Integer.toString(permits));
+        List<String> args = List.of(staticArgs.get(0), staticArgs.get(1), staticArgs.get(2),
+                Integer.toString(minPermits), Integer.toString(maxPermits));
         try (Jedis jedis = pool.getResource()) {
             calls.incrementAndGet();
             Object res;
@@ -57,7 +67,7 @@ public final class RedisTokenBucketLimiter implements RateLimiter, RedisCounted 
             }
             @SuppressWarnings("unchecked")
             List<Long> r = (List<Long>) res;
-            return r.get(0) == 1L ? Decision.allow(r.get(1)) : Decision.deny(r.get(2));
+            return r.get(0) > 0 ? Grant.of(r.get(0).intValue(), r.get(1)) : Grant.none(r.get(2));
         }
     }
 

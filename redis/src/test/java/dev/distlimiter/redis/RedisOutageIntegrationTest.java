@@ -3,6 +3,9 @@ package dev.distlimiter.redis;
 import dev.distlimiter.core.Clock;
 import dev.distlimiter.core.Decision;
 import dev.distlimiter.core.RateLimitConfig;
+import dev.distlimiter.core.algo.TokenBucketLimiter;
+import dev.distlimiter.core.l1.L1CachedRateLimiter;
+import dev.distlimiter.core.l1.L1Config;
 import dev.distlimiter.core.resilience.CircuitBreaker;
 import dev.distlimiter.core.resilience.FailPolicy;
 import dev.distlimiter.core.resilience.ResilienceConfig;
@@ -118,6 +121,66 @@ class RedisOutageIntegrationTest {
             }
             assertTrue(recoveredMs >= 0, "never recovered");
             assertTrue(recoveredMs <= OPEN.toMillis() + 500, "recovery took " + recoveredMs + " ms");
+        }
+    }
+
+    @Test
+    void localFallbackBoundsAdmissionDuringOutageUnlikeFailOpen() throws Exception {
+        assumeTrue(ManagedRedis.available(), "redis-server not on PATH");
+        try (ManagedRedis server = new ManagedRedis(); JedisPool pool = pool(startedPort(server))) {
+            RateLimitConfig rule = new RateLimitConfig(1, Duration.ofSeconds(1), 5); // burst 5, then 1/s
+            var local = new TokenBucketLimiter(rule, Clock.system());
+            var limiter = new ResilientRateLimiter(new RedisTokenBucketLimiter(pool, rule, "t:"),
+                    new ResilienceConfig(FailPolicy.LOCAL_FALLBACK, 3, OPEN, Duration.ofMillis(250)), Clock.system(), local);
+            assertTrue(limiter.tryAcquire("k").allowed()); // healthy path
+
+            server.kill();
+            long start = System.nanoTime();
+            int allowed = 0;
+            for (int i = 0; i < 300; i++) if (limiter.tryAcquire("k").allowed()) allowed++;
+            double seconds = (System.nanoTime() - start) / 1e9;
+            // The local bucket starts full: burst 5 plus refill, so well below the 300 that FAIL_OPEN would admit.
+            assertTrue(allowed <= 5 + Math.ceil(seconds) + 1, "admitted " + allowed + " in " + seconds + " s");
+            assertTrue(allowed >= 3, "local burst is available");
+            assertEquals(CircuitBreaker.State.OPEN, limiter.state());
+        }
+    }
+
+    @Test
+    void cacheAboveBreakerCannotMaskAFailingStore() throws Exception {
+        assumeTrue(ManagedRedis.available(), "redis-server not on PATH");
+        try (ManagedRedis server = new ManagedRedis(); JedisPool pool = pool(startedPort(server))) {
+            RateLimitConfig rule = new RateLimitConfig(1000, Duration.ofSeconds(1), 1000);
+            var breaker = new ResilientRateLimiter(new RedisTokenBucketLimiter(pool, rule, "t:"),
+                    new ResilienceConfig(FailPolicy.FAIL_CLOSED, 3, OPEN, null), Clock.system(), null);
+            var cached = new L1CachedRateLimiter(breaker, L1Config.of(20, Duration.ofMillis(100)), Clock.system());
+
+            for (int i = 0; i < 60; i++) assertTrue(cached.tryAcquire("hot").allowed());
+            server.kill();
+
+            // Reserve (up to 20 permits) drains from memory, then misses reach the dead store and the breaker.
+            int allowed = 0;
+            long until = System.nanoTime() + 1_000_000_000L;
+            while (System.nanoTime() < until) { // steady traffic for 1 s
+                if (cached.tryAcquire("hot").allowed()) allowed++;
+                Thread.sleep(5);
+            }
+            assertTrue(allowed <= 20, "only the local reserve can be served, got " + allowed);
+            assertEquals(CircuitBreaker.State.OPEN, breaker.state(),
+                    "cache hits must not reset the breaker's failure streak");
+
+            server.start();
+            Thread.sleep(OPEN.toMillis() + 150);
+            Decision d = cached.tryAcquire("hot");
+            assertTrue(d.allowed() || d.retryAfterMs() > 0);
+            // A few attempts are enough for the probe to close it once the local denial window passes.
+            long deadline = System.nanoTime() + 3_000_000_000L;
+            while (breaker.state() != CircuitBreaker.State.CLOSED && System.nanoTime() < deadline) {
+                cached.tryAcquire("hot");
+                Thread.sleep(25);
+            }
+            assertEquals(CircuitBreaker.State.CLOSED, breaker.state());
+            assertTrue(cached.tryAcquire("hot").allowed());
         }
     }
 

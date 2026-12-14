@@ -1,0 +1,42 @@
+{
+  "scenario" : "S2",
+  "git_sha" : "732c4a1",
+  "timestamp" : "2026-12-14T10:05:36.672027325Z",
+  "env" : {
+    "cpu" : "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "cores" : 4,
+    "ram_gb" : 14,
+    "jvm" : "Ubuntu 21.0.13.1",
+    "jvm_flags" : "-Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes= -Dfile.encoding=UTF-8 -Duser.country=US -Duser.language=en -Duser.variant -XX:+UnlockDiagnosticVMOptions -XX:DisableIntrinsic=_base64_encodeBlock,_base64_decodeBlock",
+    "os" : "Linux 6.18.44-fc-v1607",
+    "redis" : "7.0.15",
+    "instance" : "local",
+    "region" : "n/a"
+  },
+  "config" : {
+    "algorithm" : "l1_lua_token_bucket",
+    "limit" : 1000,
+    "burst" : 1000,
+    "window_s" : 1.0,
+    "clients" : 500,
+    "duration_s" : 10.0,
+    "warmup_s" : 0,
+    "loop" : "closed"
+  },
+  "metrics" : {
+    "M1_over_admission" : -1.1221908845161981E-4,
+    "admitted" : 11028,
+    "ideal_admitted" : 11029.237691,
+    "attempts" : 29347052,
+    "measured_seconds" : 10.029237691,
+    "closed_loop_latency_p50_ms" : 0.0,
+    "closed_loop_latency_p99_ms" : 11.263,
+    "M6_redis_calls_per_req" : 6.47594858931657E-4,
+    "M7_l1_hit_ratio" : 0.9993524051631352,
+    "hot_key_hit_ratio" : 0.9993524392160412,
+    "l1_permits_fetched" : 11029,
+    "l1_permits_expired" : 0
+  },
+  "pass" : true,
+  "run" : 5
+}
